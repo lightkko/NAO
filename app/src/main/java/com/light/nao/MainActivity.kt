@@ -991,7 +991,7 @@ class MainActivity : Activity() {
         if (!::sendBtn.isInitialized) return
         val bg = sendBtn.background as GradientDrawable
         when {
-            NaoBrain.busy || agentRunning -> {
+            (NaoBrain.busy || agentRunning) && input.text.isNullOrBlank() -> {
                 bg.setColor(TEXT)
                 sendIcon.setImageDrawable(getDrawable(R.drawable.ic_stop)!!.mutate().apply { setTint(Color.WHITE) })
             }
@@ -1000,6 +1000,7 @@ class MainActivity : Activity() {
                 sendIcon.setImageDrawable(getDrawable(R.drawable.ic_arrow_up)!!.mutate().apply { setTint(Color.WHITE) })
             }
         }
+        input.hint = if (agentRunning || NaoBrain.busy) "하는 중에 말 걸기" else "나오에게 물어보기"
         val idle = !NaoBrain.busy && !agentRunning && pendingRun == null
         newChatBtn.alpha = if (idle) 1f else 0.35f
     }
@@ -1099,9 +1100,42 @@ class MainActivity : Activity() {
         return t.trimEnd()
     }
 
+    /** 브라우저 일 하는 중에 사용자가 한 말 (다음 단계에 반영) */
+    private val agentInbox = mutableListOf<String>()
+    private var agentBox: LinearLayout? = null
+
     private fun onSendOrStop() {
-        if (agentRunning) { stopAgent(); return }
-        if (NaoBrain.busy) { NaoBrain.stop(); return }
+        val typed = input.text.toString().trim()
+        if (agentRunning) {
+            // 글이 없으면 멈춤, 글이 있으면 하던 일에 끼워 넣는 말
+            if (typed.isEmpty() || Regex("^(멈춰|그만|중지|스톱|stop)[!.\\s]*$", RegexOption.IGNORE_CASE).matches(typed)) {
+                if (typed.isNotEmpty()) input.setText("")
+                stopAgent(); return
+            }
+            input.setText("")
+            addUserBubble(typed)
+            store.addMessage(store.current, Store.Msg(true, typed))
+            agentInbox.add(typed)
+            agentBox?.let { procOf(it).add("중간에 받은 말: $typed") }
+            toast("나오가 다음 단계에 반영할게요")
+            refreshButtons()
+            return
+        }
+        if (NaoBrain.busy) {
+            if (typed.isEmpty()) { NaoBrain.stop(); return }
+            // 대답하는 중에 새로 말하면: 지금 대답을 멈추고 끝나는 대로 새 말을 보낸다
+            input.setText("")
+            NaoBrain.stop()
+            toast("지금 대답을 멈추고 새 말을 보낼게요")
+            val wait = object : Runnable {
+                override fun run() {
+                    if (NaoBrain.busy || agentRunning) { ui.postDelayed(this, 200); return }
+                    input.setText(typed); onSendOrStop()
+                }
+            }
+            ui.postDelayed(wait, 300)
+            return
+        }
         val t = input.text.toString().trim()
         val image = pickedImage
         if (t.isEmpty() && image == null) return
@@ -1369,6 +1403,8 @@ class MainActivity : Activity() {
 - 검색이 필요하면 열기: https://m.search.naver.com/search.naver?query=검색어 처럼 연다. 구글이 필요하면 열기: https://www.google.com/search?q=검색어
 - 로그인 주소: 네이버는 열기: https://nid.naver.com/nidlogin.login , 구글은 열기: https://accounts.google.com
 - 로그인할 때 아이디가 목표에 없으면 아이디와 비밀번호 모두 직접: 으로 사용자에게 부탁한다. 이미 로그인된 화면이면 바로 끝: 으로 알린다.
+- OTP, 일회용 번호로 로그인하는 버튼은 누르지 않는다. 2단계 인증은 사용자가 폰에서 승인한다.
+- 지금까지 한 일에 '사용자가 중간에 말함'이 있으면 그 말을 가장 먼저 따른다.
 - 지금까지 한 일에 '로그인 완료'나 '로그인은 이미 끝났음'이 있으면 로그인을 다시 하지 않고 목표의 다음 일로 넘어간다.
 - 원하는 정보가 페이지 글에 이미 있으면 더 돌아다니지 말고 바로 끝: 으로 그 내용을 구체적으로 알려 준다.
 - 번호는 '누를 수 있는 것' 목록의 번호만 쓴다.
@@ -1701,7 +1737,11 @@ var m=t.match(/[^.!?\n]*(2단계|인증|승인|verify|code|코드)[^.!?\n]*/i);
 return JSON.stringify({is:is,code:!!code,msg:m?m[0].trim().slice(0,90):'',host:location.host});})()"""
 
     /** 2단계 인증 카드: 인증번호 칸이 있으면 번호를 받아 넣고, 없으면 폰에서 승인한 뒤 '승인했어' */
-    private fun show2faCard(box: LinearLayout, msg: String, hasCode: Boolean, host: String) {
+    /**
+     * 2단계 인증 카드. 먼저 '폰에서 승인'을 기다리고(승인되면 저절로 넘어감),
+     * 사용자가 'OTP로 할게'를 고를 때만 페이지를 OTP 화면으로 바꾸고 번호 칸을 보여 준다.
+     */
+    private fun show2faCard(box: LinearLayout, msg: String, hasCode: Boolean, host: String, otpMode: Boolean = false) {
         val extra = box.findViewWithTag<LinearLayout>("extra") ?: return
         removeAskCard()
         val card = LinearLayout(this).apply {
@@ -1710,32 +1750,59 @@ return JSON.stringify({is:is,code:!!code,msg:m?m[0].trim().slice(0,90):'',host:l
             setPadding(dp(16), dp(14), dp(16), dp(14))
         }
         card.addView(text("2단계 인증이 필요해", 15f, TEXT, fBold))
-        val guide = "휴대폰(앱 알림)에서 로그인을 승인하면 알아서 넘어가." +
-            if (hasCode) "\nOTP나 문자 인증번호를 쓰는 경우에만 아래 칸에 넣어 줘." else ""
-        card.addView(text(guide + (if (msg.isNotBlank()) "\n사이트 안내: $msg" else "") + (if (host.isNotEmpty()) "\n$host" else ""), 13f, SUB, line = 1.35f),
+        val guide = if (!otpMode) "휴대폰 알림에서 로그인을 승인해 줘. 승인하면 나오가 알아서 다음으로 넘어가."
+            else "OTP 앱이나 문자로 받은 번호를 넣어 줘."
+        card.addView(text(guide + (if (otpMode && msg.isNotBlank()) "\n사이트 안내: $msg" else "") + (if (host.isNotEmpty()) "\n$host" else ""), 13f, SUB, line = 1.35f),
             LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { topMargin = dp(4) })
         var codeField: EditText? = null
-        if (hasCode) {
-            codeField = field("", "OTP·인증번호 (쓸 때만)").apply {
+        if (!otpMode) {
+            // 승인 기다리는 중 표시
+            card.addView(LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL
+                addView(thinking())
+                addView(text("폰 승인 기다리는 중", 13f, BLUE, fSemi), LinearLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT).apply { leftMargin = dp(8) })
+            }, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { topMargin = dp(8) })
+            val otpBtn = pill("OTP로 할게", false) {
+                procOf(box).add("OTP로 하기로 함")
+                removeAskCard()
+                // 페이지에서 OTP 쪽으로 바꾸는 버튼을 누른 뒤 번호 칸을 찾는다
+                webView?.evaluateJavascript("""(function(){var b=[].slice.call(document.querySelectorAll('a,button,[role=button],label,li,span')).filter(function(e){var r=e.getBoundingClientRect();return r.width>1&&r.height>1&&/OTP|일회용/i.test(e.innerText||'');})[0];if(b){b.click();return 'ok';}return 'no';})()""") {
+                    ui.postDelayed({
+                        webView?.evaluateJavascript(twoFaJs) { r2 ->
+                            val f = try { org.json.JSONObject(org.json.JSONTokener(r2).nextValue() as String) } catch (_: Throwable) { null }
+                            show2faCard(box, f?.optString("msg") ?: "", true, f?.optString("host") ?: host, otpMode = true)
+                        }
+                    }, 1500)
+                }
+            }
+            val okBtn = pill("승인했어", true) {
+                removeAskCard()
+                procOf(box).add("폰에서 승인했다고 함")
+                afterLoginSubmit(box, true) { done -> done() }
+            }
+            card.addView(buttonsRow(otpBtn, okBtn), LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { topMargin = dp(12) })
+        } else {
+            codeField = field("", "OTP·인증번호").apply {
                 inputType = InputType.TYPE_CLASS_NUMBER
                 typeface = fRegular
                 setOnClickListener { requestFocus(); (getSystemService(INPUT_METHOD_SERVICE) as android.view.inputmethod.InputMethodManager).showSoftInput(this, 0) }
             }
             card.addView(codeField, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { topMargin = dp(10) })
+            val backBtn = pill("폰 승인으로", false) { show2faCard(box, msg, hasCode, host, otpMode = false) }
+            val okBtn = pill("넣고 계속", true) {
+                val c = codeField?.text?.toString()
+                codeField?.setText("")
+                hideKeyboard()
+                removeAskCard()
+                procOf(box).add("인증번호 넣음")
+                afterLoginSubmit(box, true) { done -> if (!c.isNullOrEmpty()) typeAndSubmit(listOf("[data-nao-login=c]" to c), done) else done() }
+            }
+            card.addView(buttonsRow(backBtn, okBtn), LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { topMargin = dp(12) })
         }
-        val openBtn = pill("브라우저에서 직접", false) { showBrowser(); setBrowserBig(true) }
-        val okBtn = pill("승인했어 / 계속", true) {
-            val c = codeField?.text?.toString()
-            codeField?.setText("")
-            hideKeyboard()
-            removeAskCard()
-            procOf(box).add(if (!c.isNullOrEmpty()) "인증번호 넣음" else "폰에서 승인했다고 함")
-            afterLoginSubmit(box, true) { done -> if (!c.isNullOrEmpty()) typeAndSubmit(listOf("[data-nao-login=c]" to c), done) else done() }
-        }
-        card.addView(buttonsRow(openBtn, okBtn), LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { topMargin = dp(12) })
-        card.addView(text("그만하기", 13f, SUB, fSemi).apply {
-            gravity = Gravity.CENTER; setPadding(0, dp(10), 0, 0)
-            pressable { stopAgent() }
+        card.addView(LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER
+            addView(text("브라우저에서 직접", 13f, SUB, fSemi).apply { setPadding(dp(10), dp(10), dp(10), 0); pressable { showBrowser(); setBrowserBig(true) } })
+            addView(text("그만하기", 13f, SUB, fSemi).apply { setPadding(dp(10), dp(10), dp(10), 0); pressable { stopAgent() } })
         }, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
         extra.addView(card, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { topMargin = dp(8) })
         askCard = card
@@ -1744,16 +1811,25 @@ return JSON.stringify({is:is,code:!!code,msg:m?m[0].trim().slice(0,90):'',host:l
         sendBtn.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
         fadeIn(card)
         scrollToBottom()
+        if (otpMode) { codeField?.let { f -> f.postDelayed({ f.requestFocus() }, 250) }; return }
+        // 폰 승인 기다리기: 페이지가 넘어가거나 인증 화면이 사라지면 알아서 이어 감
         val wv = webView
         val startUrl = wv?.url
         val watch = object : Runnable {
             override fun run() {
-                if (askCard !== card || wv == null) return  // 카드가 이미 닫힘
-                if (wv.url != startUrl && !pageLoading) {
-                    procOf(box).add("폰에서 승인돼서 페이지가 넘어감")
-                    removeAskCard()
-                    afterLoginSubmit(box, true) { done -> done() }
-                } else ui.postDelayed(this, 1500)
+                if (askCard !== card || wv == null) return  // 카드가 이미 닫힘 (OTP로 바꿈 등)
+                if (pageLoading) { ui.postDelayed(this, 1500); return }
+                if (wv.url != startUrl) { moveOn(); return }
+                wv.evaluateJavascript(twoFaJs) { r2 ->
+                    val f = try { org.json.JSONObject(org.json.JSONTokener(r2).nextValue() as String) } catch (_: Throwable) { null }
+                    if (askCard !== card) return@evaluateJavascript
+                    if (f != null && !f.optBoolean("is")) moveOn() else ui.postDelayed(this, 1500)
+                }
+            }
+            fun moveOn() {
+                procOf(box).add("폰에서 승인돼서 넘어감")
+                removeAskCard()
+                afterLoginSubmit(box, true) { done -> done() }
             }
         }
         ui.postDelayed(watch, 1500)
@@ -1786,9 +1862,9 @@ return JSON.stringify({is:is,code:!!code,msg:m?m[0].trim().slice(0,90):'',host:l
             wv.dispatchKeyEvent(android.view.KeyEvent(android.view.KeyEvent.ACTION_UP, android.view.KeyEvent.KEYCODE_ENTER))
             ui.postDelayed({
                 // 엔터로 안 넘어가면 로그인/다음 버튼을 누른다
-                if (wv.url == before && !pageLoading) wv.evaluateJavascript("""(function(){var t=document.querySelector('[data-nao-login=p]')||document.querySelector('[data-nao-login=c]')||document.querySelector('[data-nao-login=u]');var f=t?t.form:null;
+                if (wv.url == before && !pageLoading) wv.evaluateJavascript("""(function(){var t=document.querySelector('[data-nao-login=p]')||document.querySelector('[data-nao-login=c]')||document.querySelector('[data-nao-login=u]');if(!t)return 'gone';var f=t.form;
 var btn=f?f.querySelector('button[type=submit],input[type=submit]'):null;
-if(!btn){btn=[].slice.call(document.querySelectorAll('button,[role=button],input[type=submit]')).filter(function(b){return /로그인|다음|확인|인증|next|sign in|log in|verify|continue/i.test(b.innerText||b.value||'')})[0];}
+if(!btn){btn=[].slice.call(document.querySelectorAll('button,[role=button],input[type=submit]')).filter(function(b){var s=b.innerText||b.value||'';return /로그인|다음|확인|인증|next|sign in|log in|verify|continue/i.test(s)&&!/OTP|일회용|다른 방법|another way/i.test(s)})[0];}
 if(btn){btn.click();return 'click';}return 'none';})()""", null)
                 ui.postDelayed({
                     if (wasHidden && browserPanel.alpha < 0.5f) { browserPanel.visibility = View.INVISIBLE; browserPanel.alpha = 1f }
@@ -1912,6 +1988,7 @@ if(btn){btn.click();return 'click';}return 'none';})()""", null)
         val proc = procOf(box)
         agentRunning = true; agentStop = false
         loginFails = 0; loginDone = false; handoffNote = null
+        agentInbox.clear(); agentBox = box
         refreshButtons()
         hideKeyboard()
         ensureWebView()
@@ -1951,6 +2028,7 @@ if(btn){btn.click();return 'click';}return 'none';})()""", null)
         if (agentStop) return agentFinish(box, "중간에 멈췄어. 지금까지 한 일은 '과정 보기'에서 볼 수 있어.", done)
         if (n > AGENT_MAX_STEPS) return agentFinish(box, "${AGENT_MAX_STEPS}단계 안에 끝내지 못했어. 지금 브라우저 화면을 직접 확인해 줘.", done)
         browserTitle.text = "나오가 브라우저 쓰는 중 · $n/$AGENT_MAX_STEPS"
+        if (agentInbox.isNotEmpty()) { agentInbox.forEach { done.add("사용자가 중간에 말함: $it") }; agentInbox.clear() }
         readPage { page ->
             val sb = StringBuilder()
             sb.append("목표: ").append(goal).append("\n\n")
@@ -2028,6 +2106,12 @@ if(btn){btn.click();return 'click';}return 'none';})()""", null)
             head.startsWith("누르기") -> {
                 val id = Regex("\\d+").find(arg)?.value ?: return bad("번호 없음")
                 val lb = label(id)
+                if (Regex("OTP|일회용", RegexOption.IGNORE_CASE).containsMatchIn(lb) && !Regex("OTP|일회용", RegexOption.IGNORE_CASE).containsMatchIn(goal)) {
+                    proc.add("${n}단계: OTP 버튼은 안 누름 (폰 승인 먼저)")
+                    done.add("'$lb'은 누르지 않음. OTP는 쓰지 말 것.")
+                    agentStep(goal, n + 1, done, box, fails)
+                    return
+                }
                 val doClick = {
                     wv.evaluateJavascript("(function(){var e=document.querySelector('[data-nao-id=\"$id\"]');if(!e)return 'no';e.scrollIntoView({block:'center'});if(e.tagName=='A')e.target='_self';e.click();return 'ok';})()") { r ->
                         if (r?.contains("no") == true) bad("[$id]을 못 찾음") else next("누르기 [$id] $lb")
