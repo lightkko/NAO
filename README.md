@@ -10,6 +10,9 @@
 ## APK 받기
 GitHub의 Releases 메뉴에서 가장 최근 `NAO-0.1.x.apk`를 받아 설치.
 
+## 빌드
+main에 올리면 GitHub Actions가 APK를 만들어 Releases에 올림. 서명 키는 암호화된 `keystore/nao.jks.enc`로만 들어 있고, 저장소 Secrets의 `NAO_SIGNING_PASSWORD`로 풀어서 서명함.
+
 ## 진행 단계
 1. 채팅 앱 (지금)
 2. 이름과 성격, 대화 기록 저장

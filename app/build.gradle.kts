@@ -5,7 +5,9 @@ plugins {
     id("org.jetbrains.kotlin.android")
 }
 
-val buildNumber = (System.getenv("GITHUB_RUN_NUMBER") ?: "1").toInt()
+// 새 저장소로 옮기면서 빌드 번호가 1부터 다시 시작해서, 예전 저장소 마지막 번호(3)만큼 더해 준다.
+// 그래야 폰에 깔린 0.1.3 위에 덮어 설치된다.
+val buildNumber = (System.getenv("GITHUB_RUN_NUMBER") ?: "1").toInt() + 3
 
 android {
     namespace = "com.light.nao"
@@ -19,22 +21,27 @@ android {
         versionName = "0.1.$buildNumber"
     }
 
+    // 서명 키는 저장소에 암호화된 파일(keystore/nao.jks.enc)로만 있다.
+    // GitHub Actions가 비밀 금고(Secrets)의 NAO_SIGNING_PASSWORD로 풀어서 keystore/nao.jks를 만든다.
+    val signPass = System.getenv("NAO_SIGNING_PASSWORD")
+    val keyFile = rootProject.file("keystore/nao.jks")
+    val canSign = signPass != null && keyFile.exists()
+
     signingConfigs {
-        create("nao") {
-            storeFile = rootProject.file("keystore/nao.jks")
-            storePassword = "REMOVED"
-            keyAlias = "nao"
-            keyPassword = "REMOVED"
+        if (canSign) {
+            create("nao") {
+                storeFile = keyFile
+                storePassword = signPass
+                keyAlias = "nao"
+                keyPassword = signPass
+            }
         }
     }
 
     buildTypes {
         release {
             isMinifyEnabled = false
-            signingConfig = signingConfigs.getByName("nao")
-        }
-        debug {
-            signingConfig = signingConfigs.getByName("nao")
+            if (canSign) signingConfig = signingConfigs.getByName("nao")
         }
     }
 

@@ -25,13 +25,31 @@ jobs:
         with:
           gradle-version: 8.14.3
 
+      - name: 서명 키 풀기
+        env:
+          NAO_SIGNING_PASSWORD: ${{ secrets.NAO_SIGNING_PASSWORD }}
+        run: |
+          if [ -z "$NAO_SIGNING_PASSWORD" ]; then
+            echo "::error::비밀 금고에 NAO_SIGNING_PASSWORD가 없어요. Settings > Secrets and variables > Actions 에서 추가해 주세요."
+            exit 1
+          fi
+          openssl enc -d -aes-256-cbc -pbkdf2 -iter 200000 -in keystore/nao.jks.enc -out keystore/nao.jks -pass env:NAO_SIGNING_PASSWORD
+
       - name: APK 만들기
+        env:
+          NAO_SIGNING_PASSWORD: ${{ secrets.NAO_SIGNING_PASSWORD }}
         run: gradle :app:assembleRelease --stacktrace
+
+      - name: 서명 키 지우기
+        if: always()
+        run: rm -f keystore/nao.jks
 
       - name: APK 이름 정리
         run: |
           mkdir -p out
-          cp app/build/outputs/apk/release/app-release.apk "out/NAO-0.1.${GITHUB_RUN_NUMBER}.apk"
+          N=$((GITHUB_RUN_NUMBER + 3))
+          echo "NAO_VER=0.1.$N" >> "$GITHUB_ENV"
+          cp app/build/outputs/apk/release/app-release.apk "out/NAO-0.1.$N.apk"
           ls -la out
 
       - name: 빌드 결과 보관
@@ -43,7 +61,7 @@ jobs:
       - name: 릴리스에 APK 올리기
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: build-${{ github.run_number }}
-          name: 나오 0.1.${{ github.run_number }}
+          tag_name: v${{ env.NAO_VER }}
+          name: 나오 ${{ env.NAO_VER }}
           body: 폰에서 아래 APK를 눌러 받아 설치하세요.
           files: out/*.apk
