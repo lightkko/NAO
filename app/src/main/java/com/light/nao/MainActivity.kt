@@ -1710,12 +1710,13 @@ return JSON.stringify({is:is,code:!!code,msg:m?m[0].trim().slice(0,90):'',host:l
             setPadding(dp(16), dp(14), dp(16), dp(14))
         }
         card.addView(text("2단계 인증이 필요해", 15f, TEXT, fBold))
-        val guide = if (hasCode) "받은 인증번호를 넣어 줘." else "휴대폰(앱이나 문자)에서 로그인을 승인한 다음 '승인했어'를 눌러 줘."
+        val guide = "휴대폰(앱 알림)에서 로그인을 승인하면 알아서 넘어가." +
+            if (hasCode) "\nOTP나 문자 인증번호를 쓰는 경우에만 아래 칸에 넣어 줘." else ""
         card.addView(text(guide + (if (msg.isNotBlank()) "\n사이트 안내: $msg" else "") + (if (host.isNotEmpty()) "\n$host" else ""), 13f, SUB, line = 1.35f),
             LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { topMargin = dp(4) })
         var codeField: EditText? = null
         if (hasCode) {
-            codeField = field("", "인증번호").apply {
+            codeField = field("", "OTP·인증번호 (쓸 때만)").apply {
                 inputType = InputType.TYPE_CLASS_NUMBER
                 typeface = fRegular
                 setOnClickListener { requestFocus(); (getSystemService(INPUT_METHOD_SERVICE) as android.view.inputmethod.InputMethodManager).showSoftInput(this, 0) }
@@ -1723,12 +1724,12 @@ return JSON.stringify({is:is,code:!!code,msg:m?m[0].trim().slice(0,90):'',host:l
             card.addView(codeField, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { topMargin = dp(10) })
         }
         val openBtn = pill("브라우저에서 직접", false) { showBrowser(); setBrowserBig(true) }
-        val okBtn = pill(if (hasCode) "넣고 계속" else "승인했어", true) {
+        val okBtn = pill("승인했어 / 계속", true) {
             val c = codeField?.text?.toString()
             codeField?.setText("")
             hideKeyboard()
             removeAskCard()
-            procOf(box).add(if (hasCode) "인증번호 넣음" else "폰에서 승인했다고 함")
+            procOf(box).add(if (!c.isNullOrEmpty()) "인증번호 넣음" else "폰에서 승인했다고 함")
             afterLoginSubmit(box, true) { done -> if (!c.isNullOrEmpty()) typeAndSubmit(listOf("[data-nao-login=c]" to c), done) else done() }
         }
         card.addView(buttonsRow(openBtn, okBtn), LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { topMargin = dp(12) })
@@ -1743,7 +1744,19 @@ return JSON.stringify({is:is,code:!!code,msg:m?m[0].trim().slice(0,90):'',host:l
         sendBtn.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
         fadeIn(card)
         scrollToBottom()
-        codeField?.let { f -> f.postDelayed({ f.requestFocus() }, 250) }
+        val wv = webView
+        val startUrl = wv?.url
+        val watch = object : Runnable {
+            override fun run() {
+                if (askCard !== card || wv == null) return  // 카드가 이미 닫힘
+                if (wv.url != startUrl && !pageLoading) {
+                    procOf(box).add("폰에서 승인돼서 페이지가 넘어감")
+                    removeAskCard()
+                    afterLoginSubmit(box, true) { done -> done() }
+                } else ui.postDelayed(this, 1500)
+            }
+        }
+        ui.postDelayed(watch, 1500)
     }
 
     /**
