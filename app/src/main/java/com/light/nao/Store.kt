@@ -14,7 +14,7 @@ import java.util.UUID
  */
 class Store(context: Context) {
 
-    data class Msg(val fromUser: Boolean, val text: String, val time: Long = System.currentTimeMillis())
+    data class Msg(val fromUser: Boolean, val text: String, val time: Long = System.currentTimeMillis(), val image: String? = null)
 
     class Room(
         val id: String,
@@ -77,7 +77,7 @@ class Store(context: Context) {
             .put("created", r.created).put("updated", r.updated)
             .put("skills", JSONArray(r.skills.toList()))
             .put("messages", JSONArray().apply {
-                r.messages.forEach { put(JSONObject().put("u", it.fromUser).put("t", it.text).put("time", it.time)) }
+                r.messages.forEach { m -> put(JSONObject().put("u", m.fromUser).put("t", m.text).put("time", m.time).apply { if (m.image != null) put("img", m.image) }) }
             })
         writeSafe(File(roomDir, "${r.id}.json"), o.toString())
     }
@@ -102,7 +102,7 @@ class Store(context: Context) {
                     MutableList(sk.length()) { sk.getString(it) }.toMutableSet(),
                     MutableList(msgs.length()) { i ->
                         val m = msgs.getJSONObject(i)
-                        Msg(m.getBoolean("u"), m.getString("t"), m.optLong("time", 0L))
+                        Msg(m.getBoolean("u"), m.getString("t"), m.optLong("time", 0L), if (m.has("img")) m.getString("img") else null)
                     },
                 ))
             } catch (_: Throwable) {}
@@ -133,6 +133,34 @@ class Store(context: Context) {
     }
 
     // ───────── 기억 ─────────
+
+    /** 나오가 대화 중에 스스로 바꾸는 기억. 바뀐 내용을 사람이 읽을 글로 돌려준다. */
+    fun applyMemoryOps(ops: List<Pair<Char, String>>): List<String> {
+        val done = mutableListOf<String>()
+        fun similar(a: String, b: String): Boolean {
+            val x = a.replace(" ", ""); val y = b.replace(" ", "")
+            return x.contains(y) || y.contains(x)
+        }
+        ops.forEach { (op, body) ->
+            when (op) {
+                '+' -> if (body.isNotBlank() && memory.none { similar(it, body) }) { memory.add(body); done.add("기억함: $body") }
+                '~' -> {
+                    val parts = body.split("=>").map { it.trim() }
+                    if (parts.size == 2 && parts[1].isNotBlank()) {
+                        val i = memory.indexOfFirst { similar(it, parts[0]) }
+                        if (i >= 0) { memory[i] = parts[1]; done.add("기억 고침: ${parts[1]}") }
+                        else if (memory.none { similar(it, parts[1]) }) { memory.add(parts[1]); done.add("기억함: ${parts[1]}") }
+                    }
+                }
+                '-' -> {
+                    val hit = memory.filter { similar(it, body) }
+                    if (hit.isNotEmpty()) { memory.removeAll(hit); hit.forEach { done.add("기억 지움: $it") } }
+                }
+            }
+        }
+        if (done.isNotEmpty()) saveMemory()
+        return done
+    }
 
     fun saveMemory() = writeSafe(memoryFile, JSONArray(memory).toString())
 
@@ -180,6 +208,7 @@ class Store(context: Context) {
         r.messages.forEach { m ->
             sb.append(if (m.fromUser) "**나**" else "**나오**")
             if (m.time > 0) sb.append(" (").append(fmt(m.time)).append(")")
+            if (m.image != null) sb.append(" [사진 첨부]")
             sb.append("\n\n").append(m.text).append("\n\n")
         }
         return sb.toString()

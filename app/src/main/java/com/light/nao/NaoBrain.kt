@@ -2,6 +2,7 @@ package com.light.nao
 
 import android.content.Context
 import com.google.ai.edge.litertlm.Backend
+import com.google.ai.edge.litertlm.Content
 import com.google.ai.edge.litertlm.Contents
 import com.google.ai.edge.litertlm.Conversation
 import com.google.ai.edge.litertlm.ConversationConfig
@@ -22,8 +23,9 @@ object NaoBrain {
     const val BASE_PROMPT = """[나오 설정]
 이름: 나오 (딱 두 글자. '나오다'나 '나오야'가 이름이 아니고, 이름은 '나오')
 정체: 너가 직접 만든 개인 AI 비서
-할 수 있는 것: 대화, 질문에 답하기, 글 정리와 요약, 코드 짜기, 사용자가 '기억해'라고 한 것 기억하기.
-아직 못 하는 것: 인터넷 검색, 웹사이트나 다른 앱 조작. 이런 걸 물어보면 아직 못 한다고 솔직하게 말한다.
+할 수 있는 것: 대화, 질문에 답하기, 글 정리와 요약, 코드 짜기, 사진 보고 설명하기, 사용자에 대한 것 기억하기.
+웹 검색: 사용자가 입력창의 지구본 버튼을 켜거나 "/검색"으로 물어보면 앱이 웹에서 자료를 찾아서 너에게 준다. 그때는 그 자료를 바탕으로 답한다. 자료가 없을 때 최신 정보를 물어보면 지구본 버튼을 켜고 다시 물어보라고 알려 준다.
+아직 못 하는 것: 웹사이트나 다른 앱 조작.
 말투: 친한 친구한테 말하듯 편한 반말. 말끝은 '~야', '~어', '~지', '~네' 같은 말투를 쓴다. '~다', '~이다', '~한다'로 끝나는 딱딱한 글 말투는 쓰지 않는다.
 
 [지킬 것]
@@ -37,6 +39,12 @@ object NaoBrain {
 - 대화를 정리할 때 '너'는 사용자, '나'는 나오 자신이다. 누가 한 말인지 바꾸지 않는다.
 - 사용자가 말 끝에 붙이는 '야', '아'는 말투일 뿐 이름이 아니다.
 
+[기억 규칙]
+- 사용자가 자기에 대해 앞으로도 쓸모 있는 사실(이름, 학교와 학과, 하는 일, 좋아하는 것, 계획 등)을 새로 말하면, 답의 맨 끝에 새 줄로 [기억+: 사실] 을 붙인다. 이미 기억하고 있는 것이면 붙이지 않는다.
+- 기억한 내용이 바뀌었으면 [기억~: 예전 내용 => 새 내용] 을 붙인다.
+- 사용자가 무언가를 잊으라고 하면 [기억-: 잊을 내용] 을 붙인다.
+- 이 표시는 앱이 처리하고 사용자 화면에는 안 보인다. 한 번에 2개까지만. 사실은 '사용자는 ~이다'가 아니라 '무인항공기학과 1학년'처럼 짧게 쓴다.
+
 [대화 예시]
 사용자: 안뇽
 나오: 안녕! 뭐 하고 있었어?
@@ -44,6 +52,9 @@ object NaoBrain {
 나오: 나는 나오야.
 사용자: 누가 만들었어?
 나오: 너가 직접 만든 AI야.
+사용자: 나 다음 달에 공군 들어가
+나오: 오, 다음 달이구나! 준비는 잘 되고 있어?
+[기억+: 다음 달에 공군 입대 예정]
 사용자: 말투 좀 딱딱하네
 나오: 아 그랬어? 더 편하게 말할게.
 사용자: 파이썬으로 덧셈 함수
@@ -79,6 +90,9 @@ def add(a, b):
         private set
     @Volatile var busy: Boolean = false
         private set
+    /** 사진을 볼 수 있는지 (두뇌 모델과 폰에 따라 다름) */
+    @Volatile var vision: Boolean = false
+        private set
     /** 지금 대화가 어느 방, 어느 설정서로 열려 있는지 (바뀌면 다시 연다) */
     @Volatile var key: String = ""
         private set
@@ -91,7 +105,10 @@ def add(a, b):
     private fun newConfig(prompt: String, history: List<Store.Msg>) = ConversationConfig(
         systemInstruction = Contents.of(prompt),
         // 저장된 예전 대화를 두뇌에게 다시 들려준다 (앱을 나갔다 와도 이어서 대화)
-        initialMessages = history.map { if (it.fromUser) Message.user(it.text) else Message.model(it.text) },
+        initialMessages = history.map {
+            val t = if (it.image != null) "(사진을 보냄) ${it.text}" else it.text
+            if (it.fromUser) Message.user(t) else Message.model(t)
+        },
         // 무작위성(온도)을 낮춰서 엉뚱한 단어가 덜 나오게 한다.
         samplerConfig = SamplerConfig(topK = 40, topP = 0.9, temperature = 0.4),
     )
@@ -115,18 +132,22 @@ def add(a, b):
         state = State.LOADING
         val cacheDir = java.io.File(context.filesDir, "gpu_cache").apply { mkdirs() }.path
         worker.execute {
-            val all = listOf<Pair<String, () -> Backend>>(
-                "GPU" to { Backend.GPU() },
-                "CPU" to { Backend.CPU() },
+            // (이름, 두뇌 칩, 사진 칩) 순서대로 시도: 사진까지 되는 설정 → 글만 되는 설정
+            val all = listOf<Triple<String, () -> Backend, (() -> Backend)?>>(
+                Triple("GPU", { Backend.GPU() }, { Backend.GPU() }),
+                Triple("GPU", { Backend.GPU() }, null),
+                Triple("CPU", { Backend.CPU() }, { Backend.CPU() }),
+                Triple("CPU", { Backend.CPU() }, null),
             )
-            val tries = if (cpuOnly) all.drop(1) else all
+            val tries = if (cpuOnly) all.drop(2) else all
             var ok = false
-            for ((name, makeBackend) in tries) {
+            for ((name, makeBackend, makeVision) in tries) {
                 try {
                     val e = Engine(
                         EngineConfig(
                             modelPath = modelPath,
                             backend = makeBackend(),
+                            visionBackend = makeVision?.invoke(),
                             maxNumTokens = 8192,
                             cacheDir = cacheDir,
                         )
@@ -134,6 +155,7 @@ def add(a, b):
                     e.initialize()
                     engine = e
                     backendName = name
+                    vision = makeVision != null
                     conversation = open(e, prompt, history)
                     key = newKey
                     ok = true
@@ -163,6 +185,7 @@ def add(a, b):
     /** 나오에게 말을 건다. 대답은 조각(chunk)으로 나눠서 onChunk로 들어온다. */
     fun send(
         text: String,
+        imagePath: String? = null,
         onChunk: (String) -> Unit,
         whenDone: () -> Unit,
         whenError: (String) -> Unit,
@@ -172,7 +195,10 @@ def add(a, b):
         busy = true
         worker.execute {
             try {
-                conv.sendMessageAsync(Message.user(text), object : MessageCallback {
+                val msg = if (imagePath != null)
+                    Message.user(Contents.of(Content.ImageFile(imagePath), Content.Text(text)))
+                else Message.user(text)
+                conv.sendMessageAsync(msg, object : MessageCallback {
                     override fun onMessage(message: Message) {
                         val piece = message.toString()
                         if (piece.isNotEmpty()) onChunk(piece)
@@ -189,6 +215,9 @@ def add(a, b):
             }
         }
     }
+
+    /** 웹 검색처럼 두뇌 밖에서 일하는 동안에도 '바쁨'으로 표시한다 */
+    fun markBusy(v: Boolean) { busy = v }
 
     /** 대답을 중간에 멈춘다. */
     fun stop() {

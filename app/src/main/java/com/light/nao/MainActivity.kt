@@ -67,6 +67,7 @@ class MainActivity : Activity() {
         const val NEED_FREE_BYTES = 4_500_000_000L   // 받기 전에 필요한 여유 공간
         const val REQ_SAVE_ROOM = 11
         const val REQ_SAVE_ALL = 12
+        const val REQ_PICK_IMAGE = 13
 
         val BLUE = Color.parseColor("#1E90FF")
         val BLUE_SOFT = Color.parseColor("#EAF4FF")
@@ -113,9 +114,15 @@ class MainActivity : Activity() {
     private val store by lazy { Store(applicationContext) }
     private val modelFile by lazy { File(getExternalFilesDir(null), MODEL_FILE) }
 
-    /** 두뇌가 깨어나기 전에 보낸 말 (깨어나면 바로 보낸다) */
-    private var pendingText: String? = null
-    private var pendingAnswer: LinearLayout? = null
+    /** 두뇌가 깨어나기 전에 보낸 말 (깨어나면 바로 실행한다) */
+    private var pendingRun: (() -> Unit)? = null
+
+    /** 웹 검색 켬/끔, 첨부한 사진 */
+    private var webOn = false
+    private var pickedImage: String? = null
+    private lateinit var attachRow: FrameLayout
+    private lateinit var attachThumb: ImageView
+    private lateinit var globeBtn: ImageView
 
     // ═════════════════════════ 작은 도구들 ═════════════════════════
 
@@ -211,10 +218,22 @@ class MainActivity : Activity() {
         try {
             buildUi()
             setContentView(frame)
+            applyBarStyle()
             decideStart()
         } catch (t: Throwable) {
             showCrashReport(android.util.Log.getStackTraceString(t))
         }
+    }
+
+    /** 상태바 글자를 어둡게. 화면을 붙인 뒤(setContentView 다음)에 불러야 한다 (0.1.7 꺼짐 원인) */
+    private fun applyBarStyle() {
+        if (Build.VERSION.SDK_INT < 30) return
+        try {
+            window.decorView.windowInsetsController?.setSystemBarsAppearance(
+                WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS or WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS,
+                WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS or WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS,
+            )
+        } catch (_: Throwable) {}
     }
 
     /** 앱이 갑자기 꺼질 때 이유를 파일로 남긴다 (다음에 켤 때 보여주기 위해) */
@@ -264,12 +283,6 @@ class MainActivity : Activity() {
     private fun buildUi() {
         window.statusBarColor = Color.TRANSPARENT
         window.navigationBarColor = Color.TRANSPARENT
-        if (Build.VERSION.SDK_INT >= 30) {
-            window.insetsController?.setSystemBarsAppearance(
-                WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS or WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS,
-                WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS or WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS,
-            )
-        }
 
         frame = FrameLayout(this).apply { setBackgroundColor(BG) }
         root = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
@@ -332,13 +345,41 @@ class MainActivity : Activity() {
 
         // ── 아래: 떠 있는 입력창 (클로드 느낌) ──
         composer = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.BOTTOM
+            orientation = LinearLayout.VERTICAL
             background = rounded(BG, 26, LINE)
             elevation = dp(10).toFloat()
-            setPadding(dp(18), dp(6), dp(6), dp(6))
+            setPadding(dp(6), dp(6), dp(6), dp(6))
             visibility = View.GONE
         }
+        // 첨부한 사진 미리보기 (작은 사진 + 빼기 버튼)
+        attachRow = FrameLayout(this).apply { visibility = View.GONE; setPadding(dp(8), dp(6), 0, dp(4)) }
+        attachThumb = ImageView(this).apply {
+            scaleType = ImageView.ScaleType.CENTER_CROP
+            background = rounded(SURFACE, 12); clipToOutline = true
+        }
+        attachRow.addView(attachThumb, FrameLayout.LayoutParams(dp(64), dp(64)))
+        attachRow.addView(FrameLayout(this).apply {
+            background = GradientDrawable().apply { shape = GradientDrawable.OVAL; setColor(TEXT) }
+            addView(ImageView(this@MainActivity).apply {
+                setImageDrawable(getDrawable(R.drawable.ic_close)!!.mutate().apply { setTint(Color.WHITE) })
+            }, FrameLayout.LayoutParams(dp(12), dp(12), Gravity.CENTER))
+            pressable { setImage(null) }
+        }, FrameLayout.LayoutParams(dp(22), dp(22)).apply { leftMargin = dp(52); topMargin = -dp(4) })
+        composer.addView(attachRow, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
+        val inputRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.BOTTOM }
+        composer.addView(inputRow, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
+        // 왼쪽: 사진 넣기(+), 웹 검색(지구본)
+        inputRow.addView(ImageView(this).apply {
+            setImageDrawable(getDrawable(R.drawable.ic_plus)!!.mutate().apply { setTint(TEXT) })
+            setPadding(dp(8), dp(8), dp(8), dp(8))
+            pressable { pickImage() }
+        }, LinearLayout.LayoutParams(dp(38), dp(38)).apply { bottomMargin = dp(2) })
+        globeBtn = ImageView(this).apply {
+            setImageDrawable(getDrawable(R.drawable.ic_globe)!!.mutate().apply { setTint(TEXT) })
+            setPadding(dp(8), dp(8), dp(8), dp(8))
+            pressable { toggleWeb() }
+        }
+        inputRow.addView(globeBtn, LinearLayout.LayoutParams(dp(38), dp(38)).apply { bottomMargin = dp(2); leftMargin = dp(2) })
         input = EditText(this).apply {
             hint = "나오에게 물어보기"
             setHintTextColor(SUB)
@@ -346,7 +387,7 @@ class MainActivity : Activity() {
             typeface = fRegular
             textSize = 16f
             background = null
-            setPadding(0, dp(11), dp(8), dp(11))
+            setPadding(dp(8), dp(11), dp(8), dp(11))
             maxLines = 6
             inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_MULTI_LINE or
                 InputType.TYPE_TEXT_FLAG_CAP_SENTENCES
@@ -366,14 +407,14 @@ class MainActivity : Activity() {
                 if (action == EditorInfo.IME_ACTION_SEND) { onSendOrStop(); true } else false
             }
         }
-        composer.addView(input, LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f))
+        inputRow.addView(input, LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f))
         sendBtn = FrameLayout(this).apply {
             background = GradientDrawable().apply { shape = GradientDrawable.OVAL; setColor(DISABLED) }
             pressable { onSendOrStop() }
         }
         sendIcon = ImageView(this).apply { setImageDrawable(getDrawable(R.drawable.ic_arrow_up)!!.mutate().apply { setTint(Color.WHITE) }) }
         sendBtn.addView(sendIcon, FrameLayout.LayoutParams(dp(20), dp(20), Gravity.CENTER))
-        composer.addView(sendBtn, LinearLayout.LayoutParams(dp(38), dp(38)).apply { bottomMargin = dp(2) })
+        inputRow.addView(sendBtn, LinearLayout.LayoutParams(dp(38), dp(38)).apply { bottomMargin = dp(2) })
         root.addView(composer, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply {
             setMargins(dp(12), dp(4), dp(12), dp(10))
         })
@@ -561,7 +602,7 @@ class MainActivity : Activity() {
         val room = store.current
         val prompt = promptFor(room)
         // 기다리는 말이 있으면 그 말은 빼고 들려준다 (깨어난 뒤 따로 보냄)
-        val history = if (pendingText != null) room.messages.dropLast(1) else room.messages.toList()
+        val history = if (pendingRun != null) room.messages.dropLast(1) else room.messages.toList()
         NaoBrain.load(applicationContext, modelFile.path, prompt, history, keyFor(room, prompt),
             cpuOnly = prefs.getBoolean("cpuOnly", false)) { ok ->
             prefs.edit().putBoolean("brainLoading", false).commit()
@@ -634,7 +675,7 @@ class MainActivity : Activity() {
         val room = store.current
         if (room.messages.isEmpty()) showWelcome()
         else room.messages.forEach { m ->
-            if (m.fromUser) addUserBubble(m.text, animate = false)
+            if (m.fromUser) addUserBubble(m.text, animate = false, image = m.image)
             else renderAnswer(newAnswerBox(animate = false), m.text, done = true)
         }
         updateStatus()
@@ -692,7 +733,20 @@ class MainActivity : Activity() {
     }
 
     /** 내 말: 오른쪽 파란 말풍선 (아이메시지 느낌) */
-    private fun addUserBubble(t: String, animate: Boolean = true) {
+    private fun addUserBubble(t: String, animate: Boolean = true, image: String? = null) {
+        if (image != null && File(image).exists()) {
+            val iv = ImageView(this).apply {
+                adjustViewBounds = true
+                scaleType = ImageView.ScaleType.CENTER_CROP
+                background = rounded(SURFACE, 18); clipToOutline = true
+                setImageBitmap(android.graphics.BitmapFactory.decodeFile(image, android.graphics.BitmapFactory.Options().apply { inSampleSize = 2 }))
+                maxWidth = (resources.displayMetrics.widthPixels * 0.6).toInt()
+                maxHeight = dp(280)
+            }
+            chatList.addView(iv, LinearLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT).apply { topMargin = dp(16); gravity = Gravity.END })
+            if (animate) fadeIn(iv)
+            if (t.isBlank()) { scrollToBottom(); return }
+        }
         val tv = text(t, 16f, Color.WHITE, fRegular, 1.35f).apply {
             setPadding(dp(15), dp(10), dp(15), dp(11))
             background = rounded(BLUE, 20)
@@ -751,6 +805,9 @@ class MainActivity : Activity() {
                 val t = part.trim('\n', ' ')
                 if (t.isNotEmpty()) content.addView(text(t, 16f, TEXT, fRegular, 1.45f).apply {
                     setOnLongClickListener { copy(raw); true }
+                    // 웹 주소는 눌러서 열 수 있게
+                    android.text.util.Linkify.addLinks(this, android.text.util.Linkify.WEB_URLS)
+                    setLinkTextColor(BLUE)
                 }, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { topMargin = if (content.childCount > 0) dp(10) else 0 })
             } else {
                 // 첫 줄은 언어 이름 (python 등)
@@ -828,16 +885,16 @@ class MainActivity : Activity() {
                 sendIcon.setImageDrawable(getDrawable(R.drawable.ic_stop)!!.mutate().apply { setTint(Color.WHITE) })
             }
             else -> {
-                bg.setColor(if (input.text.isNullOrBlank()) DISABLED else BLUE)
+                bg.setColor(if (input.text.isNullOrBlank() && pickedImage == null) DISABLED else BLUE)
                 sendIcon.setImageDrawable(getDrawable(R.drawable.ic_arrow_up)!!.mutate().apply { setTint(Color.WHITE) })
             }
         }
-        val idle = !NaoBrain.busy && pendingText == null
+        val idle = !NaoBrain.busy && pendingRun == null
         newChatBtn.alpha = if (idle) 1f else 0.35f
     }
 
     private fun isIdle(): Boolean {
-        if (NaoBrain.busy || pendingText != null) { toast("나오가 대답하는 중이에요. 끝나고 해 주세요."); return false }
+        if (NaoBrain.busy || pendingRun != null) { toast("나오가 대답하는 중이에요. 끝나고 해 주세요."); return false }
         return true
     }
 
@@ -847,63 +904,92 @@ class MainActivity : Activity() {
     private val forgetCmd = Regex("^(잊어줘|잊어 줘|잊어|까먹어)[\\s:,.]+(.+)$", RegexOption.DOT_MATCHES_ALL)
     private val skillCmd = Regex("^/(\\S+)\\s*(.*)$", RegexOption.DOT_MATCHES_ALL)
 
+    private val searchCmd = Regex("^/(검색|웹)\\s+(.+)$", RegexOption.DOT_MATCHES_ALL)
+    /** 나오가 답 끝에 붙이는 기억 표시: [기억+: …] [기억~: 예전 => 새] [기억-: …] */
+    private val memTag = Regex("\\[\\s*기억\\s*([+~\\-])\\s*:\\s*([^\\]]+)\\]")
+
+    /** 화면에 보일 글에서 기억 표시를 숨긴다 (쓰는 중인 반쪽 표시도) */
+    private fun hideTags(s: String): String {
+        var t = memTag.replace(s, "")
+        val open = t.lastIndexOf("[기억")
+        if (open >= 0 && t.indexOf(']', open) < 0) t = t.substring(0, open)
+        val half = t.lastIndexOf('[')
+        if (half >= 0 && t.length - half <= 3 && t.indexOf(']', half) < 0) t = t.substring(0, half)
+        return t.trimEnd()
+    }
+
     private fun onSendOrStop() {
         if (NaoBrain.busy) { NaoBrain.stop(); return }
-        val t = input.text.toString().trim()
-        if (t.isEmpty()) return
-        if (pendingText != null) return  // 이미 기다리는 말이 있음
+        var t = input.text.toString().trim()
+        val image = pickedImage
+        if (t.isEmpty() && image == null) return
+        if (pendingRun != null) return  // 이미 기다리는 말이 있음
         sendBtn.performHapticFeedback(if (Build.VERSION.SDK_INT >= 30) HapticFeedbackConstants.CONFIRM else HapticFeedbackConstants.VIRTUAL_KEY)
         input.setText("")
+        setImage(null)
         val room = store.current
         clearWelcomeIfAny()
 
         // 1) 기억 명령은 두뇌를 거치지 않고 앱이 바로 처리한다 (확실하게 저장되도록)
-        rememberCmd.find(t)?.let { m ->
-            val fact = m.groupValues[2].trim()
-            store.memory.add(fact); store.saveMemory()
-            localReply(room, t, "기억했어: $fact\n\n목록 → 기억에서 고치거나 지울 수 있어.")
-            return
-        }
-        forgetCmd.find(t)?.let { m ->
-            val key = m.groupValues[2].trim()
-            val hit = store.memory.filter { it.contains(key) }
-            if (hit.isEmpty()) localReply(room, t, "'$key'에 대한 기억은 없어.")
-            else {
-                store.memory.removeAll(hit); store.saveMemory()
-                localReply(room, t, "잊었어:\n" + hit.joinToString("\n") { "- $it" })
+        if (image == null) {
+            rememberCmd.find(t)?.let { m ->
+                val fact = m.groupValues[2].trim()
+                store.memory.add(fact); store.saveMemory()
+                localReply(room, t, "기억했어: $fact\n\n목록 → 기억에서 고치거나 지울 수 있어.")
+                return
             }
-            return
+            forgetCmd.find(t)?.let { m ->
+                val key = m.groupValues[2].trim()
+                val hit = store.memory.filter { it.contains(key) }
+                if (hit.isEmpty()) localReply(room, t, "'$key'에 대한 기억은 없어.")
+                else {
+                    store.memory.removeAll(hit); store.saveMemory()
+                    localReply(room, t, "잊었어:\n" + hit.joinToString("\n") { "- $it" })
+                }
+                return
+            }
         }
 
-        // 2) /스킬이름 으로 시작하면 그 스킬의 지시문을 이번 말에만 붙인다
-        var toBrain = t
-        skillCmd.find(t)?.let { m ->
+        // 2) /검색 질문 → 이번 말만 웹 검색
+        var useWeb = webOn
+        var question = t
+        searchCmd.find(t)?.let { m -> useWeb = true; question = m.groupValues[2].trim() }
+
+        // 3) /스킬이름 으로 시작하면 그 스킬의 지시문을 이번 말에만 붙인다
+        var toBrain = question
+        if (!question.startsWith("/검색") && !question.startsWith("/웹")) skillCmd.find(question)?.let { m ->
             val name = m.groupValues[1]
             val sk = store.skills.firstOrNull { it.name.replace(" ", "") == name }
             if (sk == null) {
                 localReply(room, t, "'$name' 스킬이 없어. 있는 스킬: " +
-                    store.skills.joinToString(", ") { "/" + it.name.replace(" ", "") }.ifEmpty { "없음" })
+                    store.skills.joinToString(", ") { "/" + it.name.replace(" ", "") }.ifEmpty { "없음" } +
+                    "\n웹 검색은 /검색 (질문)")
                 return
             }
             val req = m.groupValues[2].trim().ifEmpty { "이 스킬대로 도와줘." }
+            question = req
             toBrain = "[이번에 쓸 스킬: ${sk.name}]\n${sk.instructions}\n\n[요청]\n$req"
         }
+        if (toBrain.isEmpty()) toBrain = "이 사진에 대해 설명해 줘."
 
-        addUserBubble(t)
-        store.addMessage(room, Store.Msg(true, t))
+        addUserBubble(t, image = image)
+        store.addMessage(room, Store.Msg(true, t, image = image))
         updateStatus()
         val box = newAnswerBox()
         renderAnswer(box, "", waiting = true)
+
+        val run = {
+            if (useWeb) webThenAsk(question, toBrain, box, image) else ask(toBrain, box, image)
+        }
         if (NaoBrain.state != NaoBrain.State.READY) {
-            // 두뇌가 아직 깨는 중이면 기다렸다가 보낸다
-            pendingText = toBrain
-            pendingAnswer = box
+            // 두뇌가 아직 깨는 중이면 기다렸다가 실행한다
+            pendingRun = run
             if (NaoBrain.state == NaoBrain.State.ERROR || NaoBrain.state == NaoBrain.State.EMPTY) startBrain()
             refreshButtons()
             return
         }
         val history = room.messages.dropLast(1)
-        ensureBrain(history) { ask(toBrain, box) }
+        ensureBrain(history) { run() }
     }
 
     /** 두뇌 없이 앱이 바로 대답하는 경우 (기억 명령 등) */
@@ -917,57 +1003,165 @@ class MainActivity : Activity() {
     }
 
     private fun flushPending() {
-        val t = pendingText ?: return
-        val box = pendingAnswer ?: return
-        pendingText = null; pendingAnswer = null
+        val run = pendingRun ?: return
+        pendingRun = null
         val history = store.current.messages.dropLast(1)
-        ensureBrain(history) { ask(t, box) }
+        ensureBrain(history) { run() }
     }
 
-    private fun ask(t: String, box: LinearLayout) {
+    /** 생각 중 점 + 작은 안내 글 (웹 검색 진행 상황) */
+    private fun renderStatusLine(wrap: LinearLayout, msg: String) {
+        val content = wrap.findViewWithTag<LinearLayout>("content")
+        content.removeAllViews()
+        val row = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
+        row.addView(icon(R.drawable.ic_globe, BLUE, 16))
+        row.addView(text(msg, 14f, SUB, fSemi), LinearLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT).apply { leftMargin = dp(6) })
+        content.addView(row)
+        content.addView(thinking())
+    }
+
+    /** 웹에서 자료를 찾고 읽은 뒤, 그 자료를 붙여서 나오에게 묻는다 */
+    private fun webThenAsk(question: String, toBrain: String, box: LinearLayout, image: String?) {
+        NaoBrain.markBusy(true); refreshButtons()
+        renderStatusLine(box, "웹에서 찾는 중…")
+        Thread {
+            val found = WebSearch.search(question, 6)
+            val top = found.take(3)
+            if (top.isNotEmpty()) {
+                ui.post { renderStatusLine(box, "자료 읽는 중 (0/${top.size})") }
+                WebSearch.readPages(top, 1500) { n -> ui.post { renderStatusLine(box, "자료 읽는 중 ($n/${top.size})") } }
+            }
+            val prompt = if (top.isEmpty())
+                "$toBrain\n\n(앱이 웹 검색을 했지만 자료를 찾지 못했어. 아는 만큼만 답하고, 최신 정보는 확실하지 않다고 말해.)"
+            else buildString {
+                append("[웹에서 찾은 자료]\n")
+                top.forEachIndexed { i, s ->
+                    append("[").append(i + 1).append("] ").append(s.title).append("\n")
+                    append(s.text.ifBlank { s.snippet }).append("\n\n")
+                }
+                append("[질문]\n").append(toBrain).append("\n\n")
+                append("위 자료를 바탕으로 한국어로 답해. 자료에서 가져온 내용 뒤에는 [1]처럼 자료 번호를 붙여. 자료에 없는 내용은 지어내지 말고 모른다고 해. 주소(URL)는 쓰지 마.")
+            }
+            ui.post {
+                NaoBrain.markBusy(false)
+                ask(prompt, box, image, top)
+            }
+        }.start()
+    }
+
+    private fun ask(t: String, box: LinearLayout, image: String? = null, sources: List<WebSearch.Source> = emptyList()) {
         val room = store.current
         val raw = StringBuilder()
         var lastDraw = 0L
+        // 사진을 못 보는 상태면 글만 보낸다
+        val img = if (image != null && NaoBrain.vision) image else null
+        val text = if (image != null && img == null) "$t\n\n(사용자가 사진을 보냈지만 지금은 사진을 볼 수 없어. 그렇다고 솔직하게 말해.)" else t
+        val sourceText = if (sources.isEmpty()) "" else "\n\n출처\n" +
+            sources.mapIndexed { i, s -> "[${i + 1}] ${s.title}\n${s.url}" }.joinToString("\n")
+
+        fun finish(full: String, ok: Boolean) {
+            // 기억 표시를 찾아 적용하고, 화면과 기록에서는 숨긴다
+            val ops = memTag.findAll(full).map { it.groupValues[1][0] to it.groupValues[2].trim() }.toList()
+            val shown = hideTags(TextFilter.clean(full)).trim()
+            if (shown.isEmpty()) {
+                renderAnswer(box, if (ok) "(대답이 멈췄어)" else "문제가 생겼어. 한 번 더 말해 줘.", done = true)
+            } else {
+                val finalText = shown + sourceText
+                renderAnswer(box, finalText, done = true)
+                store.addMessage(room, Store.Msg(false, finalText))
+            }
+            val changed = store.applyMemoryOps(ops.take(2))
+            if (changed.isNotEmpty()) {
+                updateStatus()
+                val content = box.findViewWithTag<LinearLayout>("content")
+                content.addView(LinearLayout(this).apply {
+                    orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL
+                    background = rounded(BLUE_SOFT, 12)
+                    setPadding(dp(12), dp(8), dp(12), dp(8))
+                    addView(icon(R.drawable.ic_memory, BLUE, 16))
+                    addView(text(changed.joinToString("\n"), 13f, BLUE, fSemi, 1.3f),
+                        LinearLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT).apply { leftMargin = dp(8) })
+                    pressable { memoryManager() }
+                }, LinearLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT).apply { topMargin = dp(6) })
+            }
+            scrollToBottom()
+            refreshButtons()
+        }
+
         NaoBrain.send(
-            t,
+            text, img,
             onChunk = { piece ->
                 raw.append(piece)
                 val now = System.currentTimeMillis()
                 if (now - lastDraw > 120) {  // 너무 자주 다시 그리지 않게
                     lastDraw = now
-                    val shown = TextFilter.clean(raw.toString()).trimStart()
+                    val shown = hideTags(TextFilter.clean(raw.toString())).trimStart()
                     ui.post { renderAnswer(box, shown); scrollToBottom() }
                 }
             },
-            whenDone = {
-                val shown = TextFilter.clean(raw.toString()).trim()
-                ui.post {
-                    if (shown.isEmpty()) renderAnswer(box, "(대답이 멈췄어)", done = true)
-                    else {
-                        renderAnswer(box, shown, done = true)
-                        store.addMessage(room, Store.Msg(false, shown))
-                    }
-                    scrollToBottom()
-                    refreshButtons()
-                }
-            },
+            whenDone = { val full = raw.toString(); ui.post { finish(full, true) } },
             whenError = { msg ->
-                val shown = TextFilter.clean(raw.toString()).trim()
+                val full = raw.toString()
                 ui.post {
-                    if (shown.isEmpty()) {
+                    if (full.isBlank()) {
                         renderAnswer(box, "문제가 생겨서 대화를 다시 정리할게. 한 번 더 말해 줘.\n($msg)", done = true)
                         // 대화가 너무 길어진 경우 등: 최근 대화만 들고 다시 연다
                         val p = promptFor(room)
                         NaoBrain.reset(p, NaoBrain.trim(room.messages, 8), keyFor(room, p)) { ui.post { refreshButtons() } }
-                    } else {
-                        renderAnswer(box, shown, done = true)
-                        store.addMessage(room, Store.Msg(false, shown))
-                    }
-                    refreshButtons()
+                        refreshButtons()
+                    } else finish(full, false)
                 }
             },
         )
         refreshButtons()
+    }
+
+    // ═════════════════════════ 사진, 웹 검색 버튼 ═════════════════════════
+
+    private fun toggleWeb() {
+        webOn = !webOn
+        globeBtn.setImageDrawable(getDrawable(R.drawable.ic_globe)!!.mutate().apply { setTint(if (webOn) BLUE else TEXT) })
+        globeBtn.background = if (webOn) GradientDrawable().apply { shape = GradientDrawable.OVAL; setColor(BLUE_SOFT) } else null
+        input.hint = if (webOn) "웹에서 찾아서 답하기" else "나오에게 물어보기"
+        toast(if (webOn) "웹 검색 켬: 웹에서 자료를 찾아서 답해요" else "웹 검색 끔")
+    }
+
+    private fun pickImage() {
+        val i = if (Build.VERSION.SDK_INT >= 33) Intent(android.provider.MediaStore.ACTION_PICK_IMAGES)
+        else Intent(Intent.ACTION_GET_CONTENT).apply { type = "image/*"; addCategory(Intent.CATEGORY_OPENABLE) }
+        try { startActivityForResult(i, REQ_PICK_IMAGE) } catch (_: Throwable) { toast("사진 고르는 화면을 열 수 없어요") }
+    }
+
+    private fun setImage(path: String?) {
+        pickedImage = path
+        if (path == null) { attachRow.visibility = View.GONE; attachThumb.setImageDrawable(null) }
+        else {
+            attachThumb.setImageBitmap(android.graphics.BitmapFactory.decodeFile(path, android.graphics.BitmapFactory.Options().apply { inSampleSize = 4 }))
+            attachRow.visibility = View.VISIBLE
+        }
+        refreshButtons()
+    }
+
+    /** 고른 사진을 1024픽셀 이하로 줄여서 앱 폴더에 저장한다 (두뇌가 읽기 좋게) */
+    private fun importImage(uri: Uri) {
+        Thread {
+            val path = try {
+                val opts = android.graphics.BitmapFactory.Options().apply { inJustDecodeBounds = true }
+                contentResolver.openInputStream(uri)?.use { android.graphics.BitmapFactory.decodeStream(it, null, opts) }
+                var sample = 1
+                while (maxOf(opts.outWidth, opts.outHeight) / sample > 2048) sample *= 2
+                val bmp0 = contentResolver.openInputStream(uri)?.use {
+                    android.graphics.BitmapFactory.decodeStream(it, null, android.graphics.BitmapFactory.Options().apply { inSampleSize = sample })
+                } ?: throw RuntimeException("사진을 열 수 없음")
+                val scale = minOf(1f, 1024f / maxOf(bmp0.width, bmp0.height))
+                val bmp = if (scale < 1f) android.graphics.Bitmap.createScaledBitmap(bmp0, (bmp0.width * scale).toInt(), (bmp0.height * scale).toInt(), true) else bmp0
+                val dir = File(filesDir, "images").apply { mkdirs() }
+                val f = File(dir, "img-${System.currentTimeMillis()}.jpg")
+                f.outputStream().use { bmp.compress(android.graphics.Bitmap.CompressFormat.JPEG, 88, it) }
+                f.path
+            } catch (e: Throwable) { ui.post { toast("사진을 못 넣었어요: ${e.message}") }; null }
+            if (path != null) ui.post { setImage(path) }
+        }.start()
     }
 
     // ═════════════════════════ 아래에서 올라오는 시트 (애플 느낌) ═════════════════════════
@@ -1170,6 +1364,7 @@ class MainActivity : Activity() {
         super.onActivityResult(requestCode, resultCode, data)
         val uri = data?.data ?: return
         if (resultCode != RESULT_OK) return
+        if (requestCode == REQ_PICK_IMAGE) { importImage(uri); return }
         val t = when (requestCode) {
             REQ_SAVE_ROOM -> exportTarget?.let { store.exportRoom(it) }
             REQ_SAVE_ALL -> store.exportAll()
