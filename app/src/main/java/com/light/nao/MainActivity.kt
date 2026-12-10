@@ -1526,7 +1526,7 @@ var pw=[].slice.call(document.querySelectorAll('input[type=password]')).filter(v
 var cand=[].slice.call(document.querySelectorAll('input[type=email],input[type=text],input[type=tel],input:not([type])')).filter(vis);
 var user=null;
 if(pw){for(var i=0;i<cand.length;i++){if((!pw.form||cand[i].form==pw.form)&&(cand[i].compareDocumentPosition(pw)&4))user=cand[i];}}
-else{user=cand.filter(function(e){var a=((e.name||'')+(e.id||'')+(e.type||'')+(e.autocomplete||'')+(e.placeholder||'')+(e.getAttribute('aria-label')||'')).toLowerCase();return /id|user|mail|login|phone|아이디|이메일|전화/.test(a);})[0]||null;}
+else{user=cand.filter(function(e){var a=((e.name||'')+' '+(e.id||'')+' '+(e.type||'')+' '+(e.autocomplete||'')+' '+(e.placeholder||'')+' '+(e.getAttribute('aria-label')||'')).toLowerCase();return /(^|[^a-z])(id|user|username|userid|email|mail|login|phone)([^a-z]|$)|아이디|이메일|전화/.test(a.replace(/[_\-]/g,' '));})[0]||null;}
 if(user)user.setAttribute('data-nao-login','u');if(pw)pw.setAttribute('data-nao-login','p');
 return JSON.stringify({u:!!user,p:!!pw,host:location.host});})()"""
 
@@ -1555,12 +1555,34 @@ return JSON.stringify({u:!!user,p:!!pw,host:location.host});})()"""
             card.addView(idField, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { topMargin = dp(10) })
         }
         if (hasPw) {
-            pwField = field("", "비밀번호").apply {
+            val pf = field("", "비밀번호").apply {
                 inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD
                 typeface = fRegular
+                setPadding(dp(14), dp(13), dp(48), dp(13))
                 setOnClickListener { requestFocus(); (getSystemService(INPUT_METHOD_SERVICE) as android.view.inputmethod.InputMethodManager).showSoftInput(this, 0) }
             }
-            card.addView(pwField, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { topMargin = dp(8) })
+            pwField = pf
+            // 눈 모양: 누르면 비밀번호 보이기/가리기
+            var shown = false
+            val eye = ImageView(this).apply {
+                setImageDrawable(getDrawable(R.drawable.ic_eye_off)!!.mutate().apply { setTint(SUB) })
+                setPadding(dp(12), dp(12), dp(12), dp(12))
+                contentDescription = "비밀번호 보기"
+                setOnClickListener {
+                    shown = !shown
+                    val sel = pf.selectionEnd
+                    pf.inputType = InputType.TYPE_CLASS_TEXT or
+                        (if (shown) InputType.TYPE_TEXT_VARIATION_VISIBLE_PASSWORD else InputType.TYPE_TEXT_VARIATION_PASSWORD)
+                    pf.typeface = fRegular
+                    pf.setSelection(maxOf(0, minOf(sel, pf.text.length)))
+                    setImageDrawable(getDrawable(if (shown) R.drawable.ic_eye else R.drawable.ic_eye_off)!!.mutate().apply { setTint(if (shown) BLUE else SUB) })
+                    contentDescription = if (shown) "비밀번호 가리기" else "비밀번호 보기"
+                }
+            }
+            val wrap = FrameLayout(this)
+            wrap.addView(pf, FrameLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
+            wrap.addView(eye, FrameLayout.LayoutParams(dp(46), dp(46), Gravity.END or Gravity.CENTER_VERTICAL))
+            card.addView(wrap, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { topMargin = dp(8) })
         }
         if (login) card.addView(text("입력한 내용은 나오 두뇌에게 보이지 않고 저장도 안 돼. 이 사이트 칸에 바로 들어가.", 12f, SUB, line = 1.35f),
             LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { topMargin = dp(8) })
@@ -1614,6 +1636,17 @@ return JSON.stringify({u:!!user,p:!!pw,host:location.host});})()"""
                 if (wv.url != before || waited > 7000) waitLoad { check() } else ui.postDelayed(this, 300)
             }
             fun check() {
+                val url = wv.url ?: ""
+                val onLoginSite = Regex("login|signin|nid\\.|accounts\\.|auth|verify|challenge|2fa|otp", RegexOption.IGNORE_CASE).containsMatchIn(url)
+                wv.evaluateJavascript(twoFaJs) { r2 ->
+                    val f = try { org.json.JSONObject(org.json.JSONTokener(r2).nextValue() as String) } catch (_: Throwable) { null }
+                    if (onLoginSite && f?.optBoolean("is") == true) {
+                        procOf(box).add("2단계 인증 화면이 나옴")
+                        show2faCard(box, f.optString("msg"), f.optBoolean("code"), f.optString("host"))
+                    } else checkFields()
+                }
+            }
+            fun checkFields() {
                 wv.evaluateJavascript(loginFieldsJs) { res ->
                     val o = try { org.json.JSONObject(org.json.JSONTokener(res).nextValue() as String) } catch (_: Throwable) { null }
                     val u = o?.optBoolean("u") == true; val p = o?.optBoolean("p") == true
@@ -1647,6 +1680,73 @@ return JSON.stringify({u:!!user,p:!!pw,host:location.host});})()"""
             }
         }
         ui.postDelayed(poll, 400)
+    }
+
+    /** 2단계 인증 화면인지, 인증번호 칸이 있는지 본다 */
+    private val twoFaJs = """(function(){
+var t=(document.body?document.body.innerText:'').slice(0,3000);
+var is=/2단계|2차|인증번호|인증 번호|본인 확인|본인확인|승인|새로운 기기|새 기기|보안 코드|확인 코드|verify|verification|2-step|two-step|one-time|OTP/i.test(t);
+var pwv=[].slice.call(document.querySelectorAll('input[type=password]')).some(function(e){var r=e.getBoundingClientRect();return r.width>1&&r.height>1;});
+if(pwv)is=false;
+document.querySelectorAll('[data-nao-login=c]').forEach(function(e){e.removeAttribute('data-nao-login')});
+var code=[].slice.call(document.querySelectorAll('input')).filter(function(e){var r=e.getBoundingClientRect();if(r.width<2||r.height<2)return false;var ty=(e.type||'').toLowerCase();if(/hidden|password|checkbox|radio|submit|button/.test(ty))return false;var a=((e.name||'')+' '+(e.id||'')+' '+(e.autocomplete||'')+' '+(e.placeholder||'')+' '+(e.getAttribute('aria-label')||'')+' '+(e.inputMode||'')).toLowerCase();return /code|otp|pin|auth|verif|token|numeric|one-time|인증|코드|번호/.test(a)||ty=='tel'||ty=='number';})[0]||null;
+if(code)code.setAttribute('data-nao-login','c');
+var m=t.match(/[^.!?\n]*(2단계|인증|승인|verify|code|코드)[^.!?\n]*/i);
+return JSON.stringify({is:is,code:!!code,msg:m?m[0].trim().slice(0,90):'',host:location.host});})()"""
+
+    /** 2단계 인증 카드: 인증번호 칸이 있으면 번호를 받아 넣고, 없으면 폰에서 승인한 뒤 '승인했어' */
+    private fun show2faCard(box: LinearLayout, msg: String, hasCode: Boolean, host: String) {
+        val extra = box.findViewWithTag<LinearLayout>("extra") ?: return
+        removeAskCard()
+        val card = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            background = rounded(CARD, 16, LINE)
+            setPadding(dp(16), dp(14), dp(16), dp(14))
+        }
+        card.addView(text("2단계 인증이 필요해", 15f, TEXT, fBold))
+        val guide = if (hasCode) "받은 인증번호를 넣어 줘." else "휴대폰(앱이나 문자)에서 로그인을 승인한 다음 '승인했어'를 눌러 줘."
+        card.addView(text(guide + (if (msg.isNotBlank()) "\n사이트 안내: $msg" else "") + (if (host.isNotEmpty()) "\n$host" else ""), 13f, SUB, line = 1.35f),
+            LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { topMargin = dp(4) })
+        var codeField: EditText? = null
+        if (hasCode) {
+            codeField = field("", "인증번호").apply {
+                inputType = InputType.TYPE_CLASS_NUMBER
+                typeface = fRegular
+                setOnClickListener { requestFocus(); (getSystemService(INPUT_METHOD_SERVICE) as android.view.inputmethod.InputMethodManager).showSoftInput(this, 0) }
+            }
+            card.addView(codeField, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { topMargin = dp(10) })
+        }
+        val openBtn = pill("브라우저에서 직접", false) { showBrowser(); setBrowserBig(true) }
+        val okBtn = pill(if (hasCode) "넣고 계속" else "승인했어", true) {
+            val c = codeField?.text?.toString()
+            codeField?.setText("")
+            hideKeyboard()
+            removeAskCard()
+            procOf(box).add(if (hasCode) "인증번호 넣음" else "폰에서 승인했다고 함")
+            afterLoginSubmit(box, true) { if (!c.isNullOrEmpty()) fillCode(c) }
+        }
+        card.addView(buttonsRow(openBtn, okBtn), LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { topMargin = dp(12) })
+        card.addView(text("그만하기", 13f, SUB, fSemi).apply {
+            gravity = Gravity.CENTER; setPadding(0, dp(10), 0, 0)
+            pressable { stopAgent() }
+        }, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
+        extra.addView(card, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { topMargin = dp(8) })
+        askCard = card
+        chatList.descendantFocusability = ViewGroup.FOCUS_AFTER_DESCENDANTS
+        chatScroll.descendantFocusability = ViewGroup.FOCUS_AFTER_DESCENDANTS
+        sendBtn.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
+        fadeIn(card)
+        scrollToBottom()
+        codeField?.let { f -> f.postDelayed({ f.requestFocus() }, 250) }
+    }
+
+    /** 인증번호를 칸에 넣고 확인/다음 버튼을 누른다 */
+    private fun fillCode(c: String) {
+        val js = """(function(v){var e=document.querySelector('[data-nao-login=c]');if(!e)return 'no';e.focus();var d=Object.getOwnPropertyDescriptor(Object.getPrototypeOf(e),'value');if(d&&d.set)d.set.call(e,v);else e.value=v;e.dispatchEvent(new Event('input',{bubbles:true}));e.dispatchEvent(new Event('change',{bubbles:true}));
+var f=e.form;var btn=f?f.querySelector('button[type=submit],input[type=submit]'):null;
+if(!btn){btn=[].slice.call(document.querySelectorAll('button,[role=button],input[type=submit]')).filter(function(b){return /확인|다음|인증|로그인|next|verify|submit|continue/i.test(b.innerText||b.value||'')})[0];}
+if(btn){btn.click();return 'click';}if(f){if(f.requestSubmit)f.requestSubmit();else f.submit();return 'submit';}return 'none';})(${org.json.JSONObject.quote(c)})"""
+        webView?.evaluateJavascript(js, null)
     }
 
     /** 받은 아이디·비밀번호를 페이지 칸에 넣고 로그인(다음) 버튼을 누른다 */
