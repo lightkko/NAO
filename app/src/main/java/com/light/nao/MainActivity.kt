@@ -204,9 +204,61 @@ class MainActivity : Activity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        buildUi()
-        setContentView(frame)
-        decideStart()
+        installCrashCatcher()
+        // 지난번에 앱이 꺼졌으면 그 이유부터 보여준다
+        val crash = File(filesDir, "crash.txt")
+        if (crash.exists()) { showCrashReport(crash.readText()); return }
+        try {
+            buildUi()
+            setContentView(frame)
+            decideStart()
+        } catch (t: Throwable) {
+            showCrashReport(android.util.Log.getStackTraceString(t))
+        }
+    }
+
+    /** 앱이 갑자기 꺼질 때 이유를 파일로 남긴다 (다음에 켤 때 보여주기 위해) */
+    private fun installCrashCatcher() {
+        val prev = Thread.getDefaultUncaughtExceptionHandler()
+        Thread.setDefaultUncaughtExceptionHandler { th, e ->
+            try {
+                File(filesDir, "crash.txt").writeText(
+                    "나오 ${packageManager.getPackageInfo(packageName, 0).versionName} · ${Build.MODEL} · Android ${Build.VERSION.RELEASE}\n" +
+                    "스레드: ${th.name}\n\n" + android.util.Log.getStackTraceString(e)
+                )
+            } catch (_: Throwable) {}
+            prev?.uncaughtException(th, e)
+        }
+    }
+
+    /** 오류 내용을 보여주는 단순한 화면 (꾸밈 없이, 최대한 안 꺼지게) */
+    private fun showCrashReport(report: String) {
+        val box = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(40, 120, 40, 60)
+            setBackgroundColor(Color.WHITE)
+        }
+        box.addView(TextView(this).apply { text = "나오가 지난번에 꺼졌어요"; textSize = 22f; setTextColor(Color.BLACK) })
+        box.addView(TextView(this).apply {
+            text = "아래 내용을 복사해서 Claude에게 보내 주면 고칠 수 있어요."; textSize = 15f; setTextColor(Color.DKGRAY)
+            setPadding(0, 20, 0, 20)
+        })
+        box.addView(android.widget.Button(this).apply {
+            text = "오류 내용 복사"
+            setOnClickListener {
+                (getSystemService(CLIPBOARD_SERVICE) as ClipboardManager).setPrimaryClip(ClipData.newPlainText("나오 오류", report))
+                Toast.makeText(this@MainActivity, "복사했어요", Toast.LENGTH_SHORT).show()
+            }
+        })
+        box.addView(android.widget.Button(this).apply {
+            text = "지우고 다시 켜기"
+            setOnClickListener { File(filesDir, "crash.txt").delete(); recreate() }
+        })
+        box.addView(TextView(this).apply {
+            text = report; textSize = 11f; setTextColor(Color.DKGRAY); typeface = Typeface.MONOSPACE
+            setPadding(0, 30, 0, 0); setTextIsSelectable(true)
+        })
+        setContentView(ScrollView(this).apply { addView(box) })
     }
 
     private fun buildUi() {
@@ -341,6 +393,7 @@ class MainActivity : Activity() {
     private fun decideStart() {
         when {
             NaoBrain.state == NaoBrain.State.READY -> showChat()
+            modelReady() && prefs.getBoolean("brainLoading", false) -> brainCrashedNotice()
             modelReady() -> { showChat(); startBrain() }
             prefs.getLong("downloadId", -1L) != -1L -> watchDownload()
             else -> showDownloadIntro()
@@ -482,13 +535,36 @@ class MainActivity : Activity() {
 
     private fun keyFor(room: Store.Room, prompt: String) = room.id + "|" + prompt.hashCode()
 
+    /** 지난번에 두뇌를 깨우다가 앱이 통째로 꺼진 경우 (자바 오류가 아니라 두뇌 엔진이 꺼진 것) */
+    private fun brainCrashedNotice() {
+        topBar.visibility = View.INVISIBLE
+        composer.visibility = View.GONE
+        centerPanel(
+            logo(dp(64)),
+            centered(text("지난번에 두뇌를 깨우다가 꺼졌어요", 20f, TEXT, fBold)),
+            centered(text("폰의 그래픽 칩(GPU)으로 깨우다 문제가 난 것 같아요.\n느리지만 더 안전한 CPU로 깨워 볼 수 있어요.", 14f, SUB, line = 1.45f)),
+            pill("CPU로 깨우기", true) {
+                prefs.edit().putBoolean("cpuOnly", true).putBoolean("brainLoading", false).commit()
+                showChat(); startBrain()
+            },
+            pill("GPU로 다시 시도", false) {
+                prefs.edit().putBoolean("cpuOnly", false).putBoolean("brainLoading", false).commit()
+                showChat(); startBrain()
+            },
+        )
+    }
+
     private fun startBrain() {
+        // 깨우는 중에 앱이 통째로 꺼지면 다음 실행 때 알 수 있게 표시해 둔다
+        prefs.edit().putBoolean("brainLoading", true).commit()
         updateStatus()
         val room = store.current
         val prompt = promptFor(room)
         // 기다리는 말이 있으면 그 말은 빼고 들려준다 (깨어난 뒤 따로 보냄)
         val history = if (pendingText != null) room.messages.dropLast(1) else room.messages.toList()
-        NaoBrain.load(applicationContext, modelFile.path, prompt, history, keyFor(room, prompt)) { ok ->
+        NaoBrain.load(applicationContext, modelFile.path, prompt, history, keyFor(room, prompt),
+            cpuOnly = prefs.getBoolean("cpuOnly", false)) { ok ->
+            prefs.edit().putBoolean("brainLoading", false).commit()
             ui.post {
                 if (isFinishing || isDestroyed) return@post
                 if (ok) {

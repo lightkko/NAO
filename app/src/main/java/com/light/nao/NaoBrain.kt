@@ -108,17 +108,18 @@ def add(a, b):
 
     /** 두뇌를 깨운다. GPU로 먼저 시도하고, 안 되면 CPU로 돌린다. */
     fun load(context: Context, modelPath: String, prompt: String, history: List<Store.Msg>, newKey: String,
-             onDone: (Boolean) -> Unit) {
+             cpuOnly: Boolean = false, onDone: (Boolean) -> Unit) {
         if (state == State.READY) { onDone(true); return }
         synchronized(waiters) { waiters.add(onDone) }
         if (state == State.LOADING) return  // 이미 깨우는 중이면 끝날 때 같이 알려 준다
         state = State.LOADING
         val cacheDir = java.io.File(context.filesDir, "gpu_cache").apply { mkdirs() }.path
         worker.execute {
-            val tries = listOf<Pair<String, () -> Backend>>(
+            val all = listOf<Pair<String, () -> Backend>>(
                 "GPU" to { Backend.GPU() },
                 "CPU" to { Backend.CPU() },
             )
+            val tries = if (cpuOnly) all.drop(1) else all
             var ok = false
             for ((name, makeBackend) in tries) {
                 try {
