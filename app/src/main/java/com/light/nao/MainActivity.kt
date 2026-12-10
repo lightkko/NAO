@@ -1413,11 +1413,11 @@ return JSON.stringify({title:document.title||'',url:location.href,items:out,text
             return ""
         }
         fun next(desc: String) {
-            done.add(desc); proc.add("$n단계: $desc")
+            done.add(desc); proc.add("${n}단계: $desc")
             waitLoad { agentStep(goal, n + 1, done, box, 0) }
         }
         fun bad(why: String) {
-            proc.add("$n단계: 이해 못 한 동작 ($why)")
+            proc.add("${n}단계: 이해 못 한 동작 ($why)")
             if (fails >= 1) agentFinish(box, "브라우저를 다루다가 막혔어. 지금 화면을 직접 확인해 줘.", done)
             else agentStep(goal, n + 1, done, box, fails + 1)
         }
@@ -1441,7 +1441,7 @@ return JSON.stringify({title:document.title||'',url:location.href,items:out,text
                 }
                 // 위험한 버튼이면 사용자에게 먼저 묻는다
                 if (riskyWords.containsMatchIn(lb)) {
-                    proc.add("$n단계: '$lb'는 위험할 수 있어서 사용자에게 물어봄")
+                    proc.add("${n}단계: '$lb'는 위험할 수 있어서 사용자에게 물어봄")
                     var decided = false
                     sheet("나오가 이걸 누르려고 해요") { b, d ->
                         b.addView(text("'$lb'\n\n결제, 로그인, 삭제 같은 일일 수 있어요. 누를까요?", 15f, SUB, line = 1.4f))
