@@ -252,6 +252,21 @@ def add(a, b):
         }
     }
 
+    /** 두뇌를 내려놓는다 (GPU ↔ CPU 바꿀 때). 끝나면 onDone. */
+    fun unload(onDone: () -> Unit) {
+        worker.execute {
+            try { conversation?.close() } catch (_: Throwable) {}
+            try { engine?.close() } catch (_: Throwable) {}
+            conversation = null
+            engine = null
+            key = ""
+            busy = false
+            vision = false
+            state = State.EMPTY
+            onDone()
+        }
+    }
+
     /** 웹 검색처럼 두뇌 밖에서 일하는 동안에도 '바쁨'으로 표시한다 */
     fun markBusy(v: Boolean) { busy = v }
 

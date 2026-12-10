@@ -55,7 +55,7 @@ import java.io.File
  * 디자인: 애플(깔끔한 글꼴, 아래에서 올라오는 시트, 부드러운 움직임)
  *       + 클로드(나오의 답은 말풍선 없이 글로, 떠 있는 입력창, 첫 화면 인사)
  *       + 피클(둥근 추천 버튼, 가볍고 친근한 느낌)
- * 색은 도저블루(#1E90FF) 하나만 포인트로 쓴다.
+ * 0.1.12부터: 클로드 앱 느낌 (크림색 바탕, 테라코타 포인트, 답은 바탕체, 입력 카드 안 두뇌 고르기).
  */
 class MainActivity : Activity() {
 
@@ -69,26 +69,31 @@ class MainActivity : Activity() {
         const val REQ_SAVE_ALL = 12
         const val REQ_PICK_IMAGE = 13
 
-        val BLUE = Color.parseColor("#1E90FF")
-        val BLUE_SOFT = Color.parseColor("#EAF4FF")
-        val BG = Color.parseColor("#FFFFFF")
-        val SURFACE = Color.parseColor("#F5F6F8")     // 옅은 회색 면 (애플 그룹 배경 느낌)
-        val LINE = Color.parseColor("#E8E9ED")
-        val TEXT = Color.parseColor("#1C1C1E")        // 애플 기본 글자색
-        val SUB = Color.parseColor("#8E8E93")         // 애플 보조 글자색
-        val DISABLED = Color.parseColor("#D1D1D6")
+        // 클로드 앱 느낌: 따뜻한 크림색 바탕 + 테라코타 포인트 (이름은 예전 그대로 BLUE)
+        val BLUE = Color.parseColor("#D97757")
+        val BLUE_SOFT = Color.parseColor("#F6E7E0")
+        val BG = Color.parseColor("#FAF9F5")          // 크림색 바탕
+        val CARD = Color.parseColor("#FFFFFF")        // 입력 카드
+        val SURFACE = Color.parseColor("#F0EEE6")     // 베이지 면 (내 말풍선, 버튼)
+        val LINE = Color.parseColor("#E3E0D6")
+        val TEXT = Color.parseColor("#1F1E1D")
+        val SUB = Color.parseColor("#75736D")
+        val DISABLED = Color.parseColor("#DAD6CB")
         val RED = Color.parseColor("#FF3B30")
         val GREEN = Color.parseColor("#34C759")
         val ORANGE = Color.parseColor("#FF9F0A")
-        val CODE_BG = Color.parseColor("#1F2228")
-        val CODE_HEAD = Color.parseColor("#2A2E36")
-        val CODE_TEXT = Color.parseColor("#E8EAED")
+        val CODE_BG = Color.parseColor("#FFFFFF")
+        val CODE_HEAD = Color.parseColor("#F3F1EA")
+        val CODE_TEXT = Color.parseColor("#1F1E1D")
     }
 
     // ───────── 글꼴 (프리텐다드) ─────────
     private val fRegular by lazy { font("Pretendard-Regular.otf") }
     private val fSemi by lazy { font("Pretendard-SemiBold.otf") }
     private val fBold by lazy { font("Pretendard-Bold.otf") }
+    // 나오의 답과 인사는 바탕체 (클로드 앱처럼)
+    private val fSerif by lazy { font("GowunBatang-Regular.ttf") }
+    private val fSerifBold by lazy { font("GowunBatang-Bold.ttf") }
     private fun font(name: String): Typeface =
         try { Typeface.createFromAsset(assets, "fonts/$name") } catch (_: Throwable) { Typeface.DEFAULT }
 
@@ -99,6 +104,7 @@ class MainActivity : Activity() {
     private lateinit var roomTitle: TextView
     private lateinit var statusDot: View
     private lateinit var status: TextView
+    private lateinit var brainChip: LinearLayout
     private lateinit var newChatBtn: ImageView
     private lateinit var body: FrameLayout
     private lateinit var chatScroll: ScrollView
@@ -190,7 +196,7 @@ class MainActivity : Activity() {
     /** 나오 로고: 파란 원 안에 흰 말풍선 */
     private fun logo(size: Int): FrameLayout = FrameLayout(this).apply {
         background = GradientDrawable(GradientDrawable.Orientation.TL_BR,
-            intArrayOf(Color.parseColor("#4FB0FF"), BLUE)).apply { shape = GradientDrawable.OVAL }
+            intArrayOf(Color.parseColor("#E89A7E"), BLUE)).apply { shape = GradientDrawable.OVAL }
         val ic = ImageView(this@MainActivity).apply { setImageDrawable(getDrawable(R.drawable.ic_logo)) }
         addView(ic, FrameLayout.LayoutParams((size * 0.62).toInt(), (size * 0.62).toInt(), Gravity.CENTER))
         layoutParams = LinearLayout.LayoutParams(size, size)
@@ -314,15 +320,6 @@ class MainActivity : Activity() {
             (layoutParams as LinearLayout.LayoutParams).leftMargin = dp(2)
         })
         center.addView(titleRow)
-        val statusRow = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL
-            setPadding(0, dp(3), 0, 0)
-        }
-        statusDot = View(this).apply { background = GradientDrawable().apply { shape = GradientDrawable.OVAL; setColor(ORANGE) } }
-        statusRow.addView(statusDot, LinearLayout.LayoutParams(dp(6), dp(6)).apply { rightMargin = dp(5) })
-        status = text("", 11f, SUB)
-        statusRow.addView(status)
-        center.addView(statusRow)
         topBar.addView(center, LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f))
         newChatBtn = iconButton(R.drawable.ic_new_chat) { onNewRoom() }
         topBar.addView(newChatBtn)
@@ -352,9 +349,9 @@ class MainActivity : Activity() {
         // ── 아래: 떠 있는 입력창 (클로드 느낌) ──
         composer = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            background = rounded(BG, 26, LINE)
-            elevation = dp(10).toFloat()
-            setPadding(dp(6), dp(6), dp(6), dp(6))
+            background = rounded(CARD, 22, LINE)
+            elevation = dp(3).toFloat()
+            setPadding(dp(8), dp(6), dp(8), dp(8))
             visibility = View.GONE
         }
         // 첨부한 사진 미리보기 (작은 사진 + 빼기 버튼)
@@ -372,14 +369,6 @@ class MainActivity : Activity() {
             pressable { setImage(null) }
         }, FrameLayout.LayoutParams(dp(22), dp(22)).apply { leftMargin = dp(52); topMargin = -dp(4) })
         composer.addView(attachRow, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
-        val inputRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.BOTTOM }
-        composer.addView(inputRow, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
-        // 왼쪽: 사진 넣기(+), 웹 검색(지구본)
-        inputRow.addView(ImageView(this).apply {
-            setImageDrawable(getDrawable(R.drawable.ic_plus)!!.mutate().apply { setTint(TEXT) })
-            setPadding(dp(8), dp(8), dp(8), dp(8))
-            pressable { pickImage() }
-        }, LinearLayout.LayoutParams(dp(38), dp(38)).apply { bottomMargin = dp(2) })
         input = EditText(this).apply {
             hint = "나오에게 물어보기"
             setHintTextColor(SUB)
@@ -387,7 +376,7 @@ class MainActivity : Activity() {
             typeface = fRegular
             textSize = 16f
             background = null
-            setPadding(dp(8), dp(11), dp(8), dp(11))
+            setPadding(dp(10), dp(10), dp(10), dp(6))
             maxLines = 6
             inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_MULTI_LINE or
                 InputType.TYPE_TEXT_FLAG_CAP_SENTENCES
@@ -407,14 +396,39 @@ class MainActivity : Activity() {
                 if (action == EditorInfo.IME_ACTION_SEND) { onSendOrStop(); true } else false
             }
         }
-        inputRow.addView(input, LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f))
+        composer.addView(input, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
+        // 아래 줄: [+] ........ [두뇌 고르기 ⌄] [보내기]  (클로드의 모델 고르는 자리)
+        val toolRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
+        composer.addView(toolRow, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
+        toolRow.addView(FrameLayout(this).apply {
+            background = GradientDrawable().apply { shape = GradientDrawable.OVAL; setStroke(dp(1), LINE) }
+            addView(ImageView(this@MainActivity).apply {
+                setImageDrawable(getDrawable(R.drawable.ic_plus)!!.mutate().apply { setTint(TEXT) })
+            }, FrameLayout.LayoutParams(dp(18), dp(18), Gravity.CENTER))
+            pressable { pickImage() }
+        }, LinearLayout.LayoutParams(dp(34), dp(34)))
+        toolRow.addView(View(this), LinearLayout.LayoutParams(0, 1, 1f))
+        brainChip = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL
+            setPadding(dp(10), dp(7), dp(8), dp(7))
+            background = rounded(CARD, 12)
+            pressable { brainPicker() }
+        }
+        statusDot = View(this).apply { background = GradientDrawable().apply { shape = GradientDrawable.OVAL; setColor(ORANGE) } }
+        brainChip.addView(statusDot, LinearLayout.LayoutParams(dp(6), dp(6)).apply { rightMargin = dp(6) })
+        status = text("", 13f, SUB, fSemi).apply { maxLines = 1 }
+        brainChip.addView(status)
+        brainChip.addView(icon(R.drawable.ic_chevron_down, SUB, 14).apply {
+            (layoutParams as LinearLayout.LayoutParams).leftMargin = dp(3)
+        })
+        toolRow.addView(brainChip, LinearLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT).apply { rightMargin = dp(6) })
         sendBtn = FrameLayout(this).apply {
-            background = GradientDrawable().apply { shape = GradientDrawable.OVAL; setColor(DISABLED) }
+            background = rounded(DISABLED, 11)
             pressable { onSendOrStop() }
         }
         sendIcon = ImageView(this).apply { setImageDrawable(getDrawable(R.drawable.ic_arrow_up)!!.mutate().apply { setTint(Color.WHITE) }) }
-        sendBtn.addView(sendIcon, FrameLayout.LayoutParams(dp(20), dp(20), Gravity.CENTER))
-        inputRow.addView(sendBtn, LinearLayout.LayoutParams(dp(38), dp(38)).apply { bottomMargin = dp(2) })
+        sendBtn.addView(sendIcon, FrameLayout.LayoutParams(dp(18), dp(18), Gravity.CENTER))
+        toolRow.addView(sendBtn, LinearLayout.LayoutParams(dp(34), dp(34)))
         root.addView(composer, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply {
             setMargins(dp(12), dp(4), dp(12), dp(10))
         })
@@ -636,25 +650,64 @@ class MainActivity : Activity() {
         val prompt = promptFor(room)
         val k = keyFor(room, prompt)
         if (NaoBrain.key == k) { then(); return }
-        status.text = "대화 준비 중…"
+        status.text = "준비 중"
         NaoBrain.reset(prompt, history, k) { ui.post { updateStatus(); then() } }
     }
 
     private fun updateStatus() {
         roomTitle.text = store.current.title.let { if (it == "새 대화") "나오" else it }
-        val skillCount = store.current.skills.count { id -> store.skills.any { it.id == id } }
-        val extra = buildString {
-            if (store.memoryCount() > 0) append(" · 기억 ").append(store.memoryCount())
-            if (skillCount > 0) append(" · 스킬 ").append(skillCount)
-        }
         val (color, label) = when (NaoBrain.state) {
-            NaoBrain.State.READY -> GREEN to "준비됨 · ${NaoBrain.backendName}$extra"
-            NaoBrain.State.LOADING -> ORANGE to "두뇌 깨우는 중 · 먼저 써 둬도 돼요"
-            NaoBrain.State.ERROR -> RED to "두뇌를 깨우지 못했어요"
+            NaoBrain.State.READY -> GREEN to "E4B · ${NaoBrain.backendName}"
+            NaoBrain.State.LOADING -> ORANGE to "깨우는 중"
+            NaoBrain.State.ERROR -> RED to "두뇌 오류"
             else -> ORANGE to "준비 중"
         }
         (statusDot.background as GradientDrawable).setColor(color)
+        statusDot.visibility = if (NaoBrain.state == NaoBrain.State.READY) View.GONE else View.VISIBLE
         status.text = label
+    }
+
+    // ═════════════════════════ 두뇌 고르기 (클로드의 모델 고르기 자리) ═════════════════════════
+
+    private fun brainPicker() {
+        val cpuNow = prefs.getBoolean("cpuOnly", false)
+        sheet("두뇌") { box, d ->
+            box.addView(text("Gemma 4 E4B · 폰 안에서 돌아가요", 14f, SUB))
+            fun row(title: String, desc: String, selected: Boolean, enabled: Boolean, onPick: () -> Unit) {
+                val r = LinearLayout(this).apply {
+                    orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL
+                    setPadding(dp(4), dp(14), dp(4), dp(14))
+                    alpha = if (enabled) 1f else 0.4f
+                    if (enabled) pressable { d.dismiss(); onPick() }
+                }
+                val col = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+                col.addView(text(title, 16f, TEXT, fSemi))
+                col.addView(text(desc, 13f, SUB, line = 1.35f), LinearLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT).apply { topMargin = dp(3) })
+                r.addView(col, LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f))
+                if (selected) r.addView(icon(R.drawable.ic_check, BLUE, 20))
+                box.addView(r)
+            }
+            row("GPU", "빠름 · 폰의 그래픽 칩으로 돌려요. 보통은 이걸 써요", !cpuNow, true) { switchBrain(false) }
+            row("CPU", "안정 · 느리지만 GPU에서 꺼지거나 이상할 때 써요", cpuNow, true) { switchBrain(true) }
+            row("집 컴퓨터", "RTX 5070 · 나중에 연결할 예정이에요", false, false) {}
+            if (!cpuNow && NaoBrain.state == NaoBrain.State.READY && NaoBrain.backendName == "CPU")
+                box.addView(text("GPU로 깨우지 못해서 지금은 CPU로 돌고 있어요.", 13f, ORANGE),
+                    LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { topMargin = dp(6) })
+            if (NaoBrain.vision.not() && NaoBrain.state == NaoBrain.State.READY)
+                box.addView(text("지금 설정에서는 사진 보기가 꺼져 있어요.", 13f, SUB),
+                    LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { topMargin = dp(4) })
+        }
+    }
+
+    /** GPU ↔ CPU 바꾸기: 두뇌를 내려놓고 새로 깨운다 (대화 기록은 그대로) */
+    private fun switchBrain(cpu: Boolean) {
+        if (prefs.getBoolean("cpuOnly", false) == cpu && NaoBrain.state == NaoBrain.State.READY) return
+        if (NaoBrain.busy || agentRunning || NaoBrain.state == NaoBrain.State.LOADING) {
+            toast("지금 하는 일이 끝난 뒤에 바꿀 수 있어요"); return
+        }
+        prefs.edit().putBoolean("cpuOnly", cpu).apply()
+        status.text = "바꾸는 중"
+        NaoBrain.unload { ui.post { startBrain() } }
     }
 
     // ═════════════════════════ 대화 화면 ═════════════════════════
@@ -691,12 +744,18 @@ class MainActivity : Activity() {
         val box = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             gravity = Gravity.CENTER_HORIZONTAL
-            setPadding(0, dp(56), 0, dp(16))
+            setPadding(0, dp(72), 0, dp(16))
         }
-        box.addView(logo(dp(64)))
-        box.addView(centered(text("안녕, 나는 나오야", 26f, TEXT, fBold)), LinearLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT).apply { topMargin = dp(18) })
-        box.addView(centered(text("뭐든 물어봐. 인터넷 없이 폰 안에서 대답할게.", 15f, SUB)),
-            LinearLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT).apply { topMargin = dp(8) })
+        val hour = java.util.Calendar.getInstance().get(java.util.Calendar.HOUR_OF_DAY)
+        val hello = when (hour) {
+            in 5..10 -> "좋은 아침이야"
+            in 11..16 -> "좋은 오후야"
+            in 17..21 -> "좋은 저녁이야"
+            else -> "늦은 밤이네"
+        }
+        box.addView(logo(dp(44)))
+        box.addView(centered(text("$hello\n오늘은 뭘 도와줄까?", 28f, TEXT, fSerif, 1.3f)),
+            LinearLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT).apply { topMargin = dp(18) })
 
         val ideas = listOf(
             "파이썬으로 계산기 짜 줘" to "파이썬으로 계산기 짜 줘",
@@ -709,9 +768,9 @@ class MainActivity : Activity() {
             val r = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
             row.forEachIndexed { i, (label, fill) ->
                 val chip = text(label, 14f, TEXT, fSemi, 1.3f).apply {
-                    background = rounded(SURFACE, 18)
-                    setPadding(dp(16), dp(16), dp(16), dp(16))
-                    minHeight = dp(68)
+                    background = rounded(CARD, 14, LINE)
+                    setPadding(dp(14), dp(14), dp(14), dp(14))
+                    minHeight = dp(60)
                     pressable {
                         input.setText(fill); input.setSelection(fill.length); openKeyboard()
                         if (fill == label) onSendOrStop()
@@ -751,9 +810,9 @@ class MainActivity : Activity() {
             if (animate) fadeIn(iv)
             if (t.isBlank()) { scrollToBottom(); return }
         }
-        val tv = text(t, 16f, Color.WHITE, fRegular, 1.35f).apply {
+        val tv = text(t, 16f, TEXT, fRegular, 1.4f).apply {
             setPadding(dp(15), dp(10), dp(15), dp(11))
-            background = rounded(BLUE, 20)
+            background = rounded(SURFACE, 18)
             maxWidth = (resources.displayMetrics.widthPixels * 0.78).toInt()
             setOnLongClickListener { copy(t); true }
         }
@@ -767,14 +826,10 @@ class MainActivity : Activity() {
     /** 나오의 답 칸: 말풍선 없이 작은 로고 + 글 (클로드 느낌) */
     private fun newAnswerBox(animate: Boolean = true): LinearLayout {
         val wrap = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
-        val head = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
-        head.addView(logo(dp(22)))
-        head.addView(text("나오", 13f, SUB, fSemi), LinearLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT).apply { leftMargin = dp(8) })
-        wrap.addView(head)
         val proc = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; tag = "process"; visibility = View.GONE }
-        wrap.addView(proc, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { topMargin = dp(6) })
+        wrap.addView(proc, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
         val content = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; tag = "content" }
-        wrap.addView(content, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { topMargin = dp(8) })
+        wrap.addView(content, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { topMargin = dp(2) })
         chatList.addView(wrap, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { topMargin = dp(20) })
         if (animate) fadeIn(wrap)
         return wrap
@@ -813,7 +868,7 @@ class MainActivity : Activity() {
         parts.forEachIndexed { i, part ->
             if (i % 2 == 0) {
                 val t = part.trim('\n', ' ')
-                if (t.isNotEmpty()) content.addView(text(t, 16f, TEXT, fRegular, 1.45f).apply {
+                if (t.isNotEmpty()) content.addView(text(t, 16.5f, TEXT, fSerif, 1.6f).apply {
                     setOnLongClickListener { copy(raw); true }
                     // 웹 주소는 눌러서 열 수 있게
                     android.text.util.Linkify.addLinks(this, android.text.util.Linkify.WEB_URLS)
@@ -846,7 +901,7 @@ class MainActivity : Activity() {
     private fun codeBlock(lang: String, code: String): View {
         val box = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            background = rounded(CODE_BG, 14)
+            background = rounded(CODE_BG, 12, LINE)
             clipToOutline = true
         }
         val head = LinearLayout(this).apply {
@@ -855,12 +910,12 @@ class MainActivity : Activity() {
             setBackgroundColor(CODE_HEAD)
             setPadding(dp(14), dp(8), dp(8), dp(8))
         }
-        head.addView(text(lang.ifEmpty { "코드" }, 12f, Color.parseColor("#9AA0A6"), fSemi), LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f))
+        head.addView(text(lang.ifEmpty { "코드" }, 12f, SUB, fSemi), LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f))
         head.addView(LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL
             setPadding(dp(8), dp(4), dp(8), dp(4))
-            addView(icon(R.drawable.ic_copy, Color.parseColor("#C8CCD2"), 14))
-            addView(text("복사", 12f, Color.parseColor("#C8CCD2"), fSemi), LinearLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT).apply { leftMargin = dp(4) })
+            addView(icon(R.drawable.ic_copy, SUB, 14))
+            addView(text("복사", 12f, SUB, fSemi), LinearLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT).apply { leftMargin = dp(4) })
             pressable { copy(code) }
         })
         box.addView(head)
