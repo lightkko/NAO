@@ -35,7 +35,7 @@ class Store(context: Context) {
     private val skillsFile = File(base, "skills.json")
 
     val rooms: MutableList<Room> = loadRooms()
-    /** 기억: 폴더 경로 → 사실 목록. 예) "나", "취향", "나오에게", "사람/여자친구", "하는 일/나오 앱" */
+    /** 기억: 폴더 경로 → 사실 목록. 예) "나", "취향", "나오에게", "사람/친구", "하는 일/동아리 발표" */
     val memory: LinkedHashMap<String, MutableList<String>> = loadMemory()
     val skills: MutableList<Skill> = loadSkills()
     var currentId: String = loadCurrent()

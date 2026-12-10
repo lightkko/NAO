@@ -67,4 +67,5 @@ kotlin {
 
 dependencies {
     implementation("com.google.ai.edge.litertlm:litertlm-android:0.18.1")
+    implementation("androidx.webkit:webkit:1.12.1")
 }

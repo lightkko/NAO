@@ -91,9 +91,6 @@ class MainActivity : Activity() {
     private val fRegular by lazy { font("Pretendard-Regular.otf") }
     private val fSemi by lazy { font("Pretendard-SemiBold.otf") }
     private val fBold by lazy { font("Pretendard-Bold.otf") }
-    // 나오의 답과 인사는 바탕체 (클로드 앱처럼)
-    private val fSerif by lazy { font("GowunBatang-Regular.ttf") }
-    private val fSerifBold by lazy { font("GowunBatang-Bold.ttf") }
     private fun font(name: String): Typeface =
         try { Typeface.createFromAsset(assets, "fonts/$name") } catch (_: Throwable) { Typeface.DEFAULT }
 
@@ -448,11 +445,39 @@ class MainActivity : Activity() {
     private fun decideStart() {
         when {
             NaoBrain.state == NaoBrain.State.READY -> showChat()
-            modelReady() && prefs.getBoolean("brainLoading", false) -> brainCrashedNotice()
+            modelReady() && prefs.getBoolean("brainLoading", false) && brainReallyCrashed() -> brainCrashedNotice()
             modelReady() -> { showChat(); startBrain() }
             prefs.getLong("downloadId", -1L) != -1L -> watchDownload()
             else -> showDownloadIntro()
         }
+    }
+
+    /**
+     * 지난번 두뇌를 깨우던 중에 앱이 꺼진 게 '진짜 GPU 문제'인지 본다.
+     * 앱을 나가 있는 동안 폰이 메모리를 비우려고 앱을 끈 것(흔함)은 문제가 아니라서 그냥 다시 깨운다.
+     */
+    private fun brainReallyCrashed(): Boolean {
+        val wasFront = prefs.getBoolean("inFront", true)
+        val reason = try {
+            getSystemService(android.app.ActivityManager::class.java)
+                .getHistoricalProcessExitReasons(packageName, 0, 1).firstOrNull()?.reason
+        } catch (_: Throwable) { null }
+        val crashReasons = setOf(android.app.ApplicationExitInfo.REASON_CRASH_NATIVE, android.app.ApplicationExitInfo.REASON_CRASH,
+            android.app.ApplicationExitInfo.REASON_ANR, android.app.ApplicationExitInfo.REASON_INITIALIZATION_FAILURE)
+        val crashed = if (reason == null) wasFront else reason in crashReasons && wasFront
+        if (!crashed) prefs.edit().putBoolean("brainLoading", false).apply()
+        return crashed
+    }
+
+    override fun onResume() {
+        super.onResume()
+        prefs.edit().putBoolean("inFront", true).apply()
+    }
+
+    override fun onPause() {
+        prefs.edit().putBoolean("inFront", false).commit()
+        android.webkit.CookieManager.getInstance().flush()
+        super.onPause()
     }
 
     private fun modelReady() =
@@ -689,7 +714,8 @@ class MainActivity : Activity() {
             }
             row("GPU", "빠름 · 폰의 그래픽 칩으로 돌려요. 보통은 이걸 써요", !cpuNow, true) { switchBrain(false) }
             row("CPU", "안정 · 느리지만 GPU에서 꺼지거나 이상할 때 써요", cpuNow, true) { switchBrain(true) }
-            row("집 컴퓨터", "RTX 5070 · 나중에 연결할 예정이에요", false, false) {}
+            // 다른 기기(컴퓨터 등)는 실제로 연결됐을 때만 여기에 생긴다 (지금은 연결 기능이 없어서 목록이 비어 있음)
+            connectedBrains().forEach { dev -> row(dev.first, dev.second, false, true) { toast("${dev.first} 연결은 아직 준비 중이에요") } }
             if (!cpuNow && NaoBrain.state == NaoBrain.State.READY && NaoBrain.backendName == "CPU")
                 box.addView(text("GPU로 깨우지 못해서 지금은 CPU로 돌고 있어요.", 13f, ORANGE),
                     LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { topMargin = dp(6) })
@@ -698,6 +724,9 @@ class MainActivity : Activity() {
                     LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { topMargin = dp(4) })
         }
     }
+
+    /** 연결된 다른 기기 목록 (이름, 설명). 기기 연결 기능을 만들면 여기서 채운다. */
+    private fun connectedBrains(): List<Pair<String, String>> = emptyList()
 
     /** GPU ↔ CPU 바꾸기: 두뇌를 내려놓고 새로 깨운다 (대화 기록은 그대로) */
     private fun switchBrain(cpu: Boolean) {
@@ -754,7 +783,7 @@ class MainActivity : Activity() {
             else -> "늦은 밤이네"
         }
         box.addView(logo(dp(44)))
-        box.addView(centered(text("$hello\n오늘은 뭘 도와줄까?", 28f, TEXT, fSerif, 1.3f)),
+        box.addView(centered(text("$hello\n오늘은 뭘 도와줄까?", 26f, TEXT, fBold, 1.3f)),
             LinearLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT).apply { topMargin = dp(18) })
 
         val ideas = listOf(
@@ -868,7 +897,7 @@ class MainActivity : Activity() {
         parts.forEachIndexed { i, part ->
             if (i % 2 == 0) {
                 val t = part.trim('\n', ' ')
-                if (t.isNotEmpty()) content.addView(text(t, 16.5f, TEXT, fSerif, 1.6f).apply {
+                if (t.isNotEmpty()) content.addView(text(t, 16f, TEXT, fRegular, 1.55f).apply {
                     setOnLongClickListener { copy(raw); true }
                     // 웹 주소는 눌러서 열 수 있게
                     android.text.util.Linkify.addLinks(this, android.text.util.Linkify.WEB_URLS)
@@ -1319,6 +1348,8 @@ class MainActivity : Activity() {
     private lateinit var handoffBar: LinearLayout
     private lateinit var handoffText: TextView
     private var browserBig = false
+    private lateinit var handoffBtn: TextView
+    private var handoffAction: () -> Unit = { resumeFromHandoff() }
 
     private val AGENT_PROMPT = """너는 나오의 브라우저 조종 담당이다. 목표를 이루려고 앱 안 브라우저를 한 번에 한 동작씩 움직인다.
 반드시 아래 형식 중 딱 한 줄만 쓴다. 다른 말은 쓰지 않는다.
@@ -1400,11 +1431,12 @@ return JSON.stringify({title:document.title||'',url:location.href,items:out,text
         }
         handoffText = text("", 13f, TEXT, fSemi, 1.3f)
         handoffBar.addView(handoffText, LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f))
-        handoffBar.addView(text("다 했어", 13f, Color.WHITE, fSemi).apply {
+        handoffBtn = text("다 했어", 13f, Color.WHITE, fSemi).apply {
             background = rounded(BLUE, 10)
             setPadding(dp(12), dp(7), dp(12), dp(7))
-            pressable { resumeFromHandoff() }
-        }, LinearLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT).apply { leftMargin = dp(8) })
+            pressable { handoffAction() }
+        }
+        handoffBar.addView(handoffBtn, LinearLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT).apply { leftMargin = dp(8) })
         browserPanel.addView(handoffBar)
         val h = (resources.displayMetrics.heightPixels * 0.42).toInt()
         body.addView(browserPanel, FrameLayout.LayoutParams(MATCH_PARENT, h, Gravity.TOP).apply {
@@ -1432,6 +1464,8 @@ return JSON.stringify({title:document.title||'',url:location.href,items:out,text
     /** 사람이 해야 하는 일(비밀번호 등)을 사용자에게 넘긴다. 다 하면 then() */
     private fun handoff(what: String, then: () -> Unit) {
         handoffText.text = "나오: $what\n브라우저에서 직접 하고 '다 했어'를 눌러 줘."
+        handoffBtn.text = "다 했어"
+        handoffAction = { resumeFromHandoff() }
         handoffBar.visibility = View.VISIBLE
         handoffContinue = then
         setBrowserBig(true)
@@ -1446,6 +1480,18 @@ return JSON.stringify({title:document.title||'',url:location.href,items:out,text
         android.webkit.CookieManager.getInstance().flush()
         setBrowserBig(false)
         next()
+    }
+
+    /** 구글이 앱 안 브라우저 로그인을 막았을 때: 알려 주고 크롬에서 열 수 있게 */
+    private fun googleBlocked(url: String) {
+        if (handoffContinue != null) return  // 나오가 기다리는 중이면 그 안내를 유지
+        handoffText.text = "구글은 앱 안 브라우저에서 로그인하는 걸 막아 둬. 크롬에서 열면 로그인할 수 있지만, 나오는 크롬 안은 조작하지 못해."
+        handoffBtn.text = "크롬에서 열기"
+        handoffAction = {
+            handoffBar.visibility = View.GONE
+            try { startActivity(Intent(Intent.ACTION_VIEW, android.net.Uri.parse(url))) } catch (_: Throwable) { toast("열 수 있는 브라우저가 없어요") }
+        }
+        handoffBar.visibility = View.VISIBLE
     }
 
     /** 브라우저 일 멈추기 (기다리는 중이어도 바로 멈춤) */
@@ -1465,6 +1511,12 @@ return JSON.stringify({title:document.title||'',url:location.href,items:out,text
             android.webkit.CookieManager.getInstance().setAcceptCookie(true)
             android.webkit.CookieManager.getInstance().setAcceptThirdPartyCookies(this, true)
             settings.userAgentString = settings.userAgentString.replace("; wv", "")
+                .replace(Regex("Version/\\d+(\\.\\d+)* "), "")
+            // 앱 이름을 알려 주는 머리글(X-Requested-With)을 보내지 않게 (지원하는 폰에서만)
+            try {
+                if (androidx.webkit.WebViewFeature.isFeatureSupported(androidx.webkit.WebViewFeature.REQUESTED_WITH_HEADER_ALLOW_LIST))
+                    androidx.webkit.WebSettingsCompat.setRequestedWithHeaderOriginAllowList(settings, emptySet())
+            } catch (_: Throwable) {}
             settings.javaScriptCanOpenWindowsAutomatically = true
             settings.loadWithOverviewMode = true
             settings.useWideViewPort = true
@@ -1474,7 +1526,15 @@ return JSON.stringify({title:document.title||'',url:location.href,items:out,text
                     return !(s == "http" || s == "https")  // 앱 열기 같은 다른 주소는 막는다
                 }
                 override fun onPageStarted(v: android.webkit.WebView?, url: String?, f: android.graphics.Bitmap?) { pageLoading = true }
-                override fun onPageFinished(v: android.webkit.WebView?, url: String?) { pageLoading = false }
+                override fun onPageFinished(v: android.webkit.WebView?, url: String?) {
+                    pageLoading = false
+                    if (url != null && url.contains("accounts.google.com")) {
+                        v?.evaluateJavascript("(document.body?document.body.innerText:'').slice(0,3000)") { t ->
+                            if (t != null && (t.contains("disallowed_useragent") || t.contains("안전하지 않") || t.contains("may not be secure")))
+                                ui.post { googleBlocked(url) }
+                        }
+                    }
+                }
             }
         }
         browserPanel.addView(wv, LinearLayout.LayoutParams(MATCH_PARENT, 0, 1f))
@@ -1970,9 +2030,9 @@ return JSON.stringify({title:document.title||'',url:location.href,items:out,text
         val list = store.memory[path]
         sheet(if (index >= 0) "기억 고치기" else "기억 추가") { box, d ->
             val nameField = if (hasSub) field(path.substringAfter('/', ""),
-                if (folder == "사람") "누구 (예: 여자친구)" else "어떤 일 (예: 터보팬 선풍기)") else null
+                if (folder == "사람") "누구 (예: 친구)" else "어떤 일 (예: 동아리 발표)") else null
             if (nameField != null) box.addView(nameField)
-            val e = field(if (index >= 0 && list != null) list[index] else "", "예: 무인항공기학과 1학년", 2)
+            val e = field(if (index >= 0 && list != null) list[index] else "", "예: 고양이 두 마리를 키움", 2)
             box.addView(e, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { topMargin = dp(10) })
             val save = pill("저장", true) {
                 val t = e.text.toString().trim()
