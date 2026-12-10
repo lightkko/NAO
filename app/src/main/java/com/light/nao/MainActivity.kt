@@ -55,7 +55,7 @@ import java.io.File
  * 디자인: 애플(깔끔한 글꼴, 아래에서 올라오는 시트, 부드러운 움직임)
  *       + 클로드(나오의 답은 말풍선 없이 글로, 떠 있는 입력창, 첫 화면 인사)
  *       + 피클(둥근 추천 버튼, 가볍고 친근한 느낌)
- * 0.1.12부터: 클로드 앱 느낌 (크림색 바탕, 테라코타 포인트, 답은 바탕체, 입력 카드 안 두뇌 고르기).
+ * 0.1.12부터: 클로드 앱 느낌 (크림색 바탕, 도저블루 포인트, 답은 바탕체, 입력 카드 안 두뇌 고르기).
  */
 class MainActivity : Activity() {
 
@@ -69,9 +69,9 @@ class MainActivity : Activity() {
         const val REQ_SAVE_ALL = 12
         const val REQ_PICK_IMAGE = 13
 
-        // 클로드 앱 느낌: 따뜻한 크림색 바탕 + 테라코타 포인트 (이름은 예전 그대로 BLUE)
-        val BLUE = Color.parseColor("#D97757")
-        val BLUE_SOFT = Color.parseColor("#F6E7E0")
+        // 클로드 앱 느낌: 따뜻한 크림색 바탕 + 도저블루 포인트
+        val BLUE = Color.parseColor("#1E90FF")
+        val BLUE_SOFT = Color.parseColor("#EAF4FF")
         val BG = Color.parseColor("#FAF9F5")          // 크림색 바탕
         val CARD = Color.parseColor("#FFFFFF")        // 입력 카드
         val SURFACE = Color.parseColor("#F0EEE6")     // 베이지 면 (내 말풍선, 버튼)
@@ -196,7 +196,7 @@ class MainActivity : Activity() {
     /** 나오 로고: 파란 원 안에 흰 말풍선 */
     private fun logo(size: Int): FrameLayout = FrameLayout(this).apply {
         background = GradientDrawable(GradientDrawable.Orientation.TL_BR,
-            intArrayOf(Color.parseColor("#E89A7E"), BLUE)).apply { shape = GradientDrawable.OVAL }
+            intArrayOf(Color.parseColor("#4FB0FF"), BLUE)).apply { shape = GradientDrawable.OVAL }
         val ic = ImageView(this@MainActivity).apply { setImageDrawable(getDrawable(R.drawable.ic_logo)) }
         addView(ic, FrameLayout.LayoutParams((size * 0.62).toInt(), (size * 0.62).toInt(), Gravity.CENTER))
         layoutParams = LinearLayout.LayoutParams(size, size)
@@ -1046,7 +1046,7 @@ class MainActivity : Activity() {
     }
 
     private fun onSendOrStop() {
-        if (agentRunning) { agentStop = true; NaoBrain.stop(); toast("멈추는 중이에요"); return }
+        if (agentRunning) { stopAgent(); return }
         if (NaoBrain.busy) { NaoBrain.stop(); return }
         val t = input.text.toString().trim()
         val image = pickedImage
@@ -1170,14 +1170,22 @@ class MainActivity : Activity() {
         val img = if (image != null && NaoBrain.vision) image else null
         if (image != null) proc.add(if (img != null) "사진 보는 중" else "사진 기능이 꺼져 있어 글만 보냄")
         val text = if (image != null && img == null) "$t\n\n(사용자가 사진을 보냈지만 지금은 사진을 볼 수 없어. 그렇다고 솔직하게 말해.)" else t
-        val sourceText = if (sources.isEmpty()) "" else "\n\n출처\n" +
-            sources.mapIndexed { i, s -> "[${i + 1}] ${s.title}\n${s.url}" }.joinToString("\n")
+        // 출처 번호([1])나 출처 줄은 답에서 지운다 (출처는 '과정 보기'에만 남김)
+        fun noCites(s: String): String {
+            if (sources.isEmpty()) return s
+            // 코드 상자(```) 안은 건드리지 않는다 (arr[1] 같은 코드 보호)
+            val noTail = s.replace(Regex("(?m)^\\s*(출처|참고 자료)\\s*([:：].*)?$(\\n.*)*\\z"), "")
+            return noTail.split("```").mapIndexed { i, part ->
+                if (i % 2 == 1) part
+                else part.replace(Regex("(?<![A-Za-z0-9_\\]])[ \\t]?\\[\\s*\\d+(\\s*[,，]\\s*\\d+)*\\s*\\]"), "")
+            }.joinToString("```").trimEnd()
+        }
         proc.status(if (depth == 0) "생각 중" else "자료를 보고 답 쓰는 중")
 
         fun finish(full: String, ok: Boolean) {
             // 기억 표시를 찾아 적용하고, 화면과 기록에서는 숨긴다
             val ops = memTag.findAll(full).map { Triple(it.groupValues[1][0], it.groupValues[2].trim(), it.groupValues[3].trim()) }.toList()
-            val shown = hideTags(TextFilter.clean(full)).trim()
+            val shown = noCites(hideTags(TextFilter.clean(full))).trim()
             val changed = store.applyMemoryOps(ops.take(2))
             changed.forEach { proc.add(it) }
             proc.add("답 완성 (${(System.currentTimeMillis() - started) / 100 / 10.0}초)")
@@ -1185,7 +1193,7 @@ class MainActivity : Activity() {
             if (shown.isEmpty()) {
                 renderAnswer(box, if (ok) "(대답이 멈췄어)" else "문제가 생겼어. 한 번 더 말해 줘.", done = true)
             } else {
-                val finalText = shown + sourceText
+                val finalText = shown
                 renderAnswer(box, finalText, done = true)
                 store.addMessage(room, Store.Msg(false, finalText, steps = proc.steps.toList()))
             }
@@ -1233,7 +1241,7 @@ class MainActivity : Activity() {
                 val now = System.currentTimeMillis()
                 if (now - lastDraw > 120) {  // 너무 자주 다시 그리지 않게
                     lastDraw = now
-                    val shown = hideTags(TextFilter.clean(raw.toString())).trimStart()
+                    val shown = noCites(hideTags(TextFilter.clean(raw.toString()))).trimStart()
                     if (shown.isNotEmpty()) ui.post {
                         if (proc.status != "답 쓰는 중") proc.status("답 쓰는 중")
                         renderAnswer(box, shown); scrollToBottom()
@@ -1280,19 +1288,19 @@ class MainActivity : Activity() {
             proc.add(if (found.isEmpty()) "검색 결과 없음" else "결과 ${found.size}개 찾음, 위 ${top.size}개 읽기")
             if (top.isNotEmpty()) {
                 proc.status("자료 읽는 중")
-                WebSearch.readPages(top, 1500) { n -> proc.add("읽음 [$n] ${top[n - 1].title}") }
+                WebSearch.readPages(top, 1500) { n -> proc.add("읽음: ${top[n - 1].title}\n   ${top[n - 1].url}") }
             }
             val prompt = if (top.isEmpty())
                 "$toBrain\n\n(앱이 웹 검색을 했지만 자료를 찾지 못했어. 이번엔 도구 표시를 쓰지 말고, 아는 만큼만 답하고 최신 정보는 확실하지 않다고 말해.)"
             else buildString {
                 append("[웹에서 찾은 자료]\n")
                 top.forEachIndexed { i, s ->
-                    append("[").append(i + 1).append("] ").append(s.title).append("\n")
+                    append("자료 ").append(i + 1).append(": ").append(s.title).append("\n")
                     append(s.text.ifBlank { s.snippet }).append("\n\n")
                 }
                 append("[질문]\n").append(toBrain).append("\n\n")
-                append("위 자료를 바탕으로 한국어로 답해. 자료에서 가져온 내용 뒤에는 [1]처럼 자료 번호를 붙여. ")
-                append("자료에 없는 내용은 지어내지 말고 모른다고 해. 주소(URL)는 쓰지 마. 이번엔 [검색]이나 [브라우저] 표시를 쓰지 마.")
+                append("위 자료를 바탕으로 한국어로 자연스럽게 답해. 자료 번호, 출처, 사이트 이름 목록, 주소(URL)는 쓰지 마. ")
+                append("자료에 없는 내용은 지어내지 말고 모른다고 해. 이번엔 [검색]이나 [브라우저] 표시를 쓰지 마.")
             }
             ui.post {
                 NaoBrain.markBusy(false)
@@ -1304,7 +1312,13 @@ class MainActivity : Activity() {
     // ═════════════════════════ 브라우저 (나오가 직접 조작) ═════════════════════════
 
     private val AGENT_MAX_STEPS = 12
-    private val riskyWords = Regex("결제|구매|주문하기|송금|이체|삭제|탈퇴|로그인|회원가입|가입하기|비밀번호|pay|buy|checkout|delete|sign ?in|log ?in", RegexOption.IGNORE_CASE)
+    // 누르기 전에 꼭 물어보는 버튼 (로그인은 이제 해도 됨)
+    private val riskyWords = Regex("결제|구매|주문하기|송금|이체|삭제|탈퇴|pay|buy|checkout|delete", RegexOption.IGNORE_CASE)
+    /** 나오가 사용자에게 넘겨 준 일(비밀번호 입력 등)이 끝나면 부를 것 */
+    private var handoffContinue: (() -> Unit)? = null
+    private lateinit var handoffBar: LinearLayout
+    private lateinit var handoffText: TextView
+    private var browserBig = false
 
     private val AGENT_PROMPT = """너는 나오의 브라우저 조종 담당이다. 목표를 이루려고 앱 안 브라우저를 한 번에 한 동작씩 움직인다.
 반드시 아래 형식 중 딱 한 줄만 쓴다. 다른 말은 쓰지 않는다.
@@ -1314,11 +1328,14 @@ class MainActivity : Activity() {
 엔터: 번호
 스크롤
 뒤로
+직접: 사용자에게 부탁할 일 (비밀번호 넣기, 본인 인증, 자동입력 방지 문자처럼 사람이 해야 하는 것)
 끝: 사용자에게 알려줄 결과 (한국어 반말, 2~5문장, 찾은 내용을 구체적으로)
 규칙:
 - 검색이 필요하면 열기: https://html.duckduckgo.com/html/?q=검색어 처럼 연다. 네이버가 필요하면 열기: https://m.search.naver.com/search.naver?query=검색어
 - 번호는 '누를 수 있는 것' 목록의 번호만 쓴다.
-- 결제, 구매, 송금, 로그인, 회원가입, 삭제는 하지 않는다. 그런 단계가 오면 끝: 으로 사용자가 직접 하라고 알린다.
+- 로그인은 해도 된다. 이미 로그인돼 있으면 그대로 쓴다. 아이디는 목표에 적혀 있을 때만 입력한다.
+- 비밀번호칸에는 절대 입력하지 않는다. 비밀번호, 본인 인증, 자동입력 방지 문자가 나오면 직접: 으로 사용자에게 부탁한다.
+- 결제, 구매, 송금, 삭제는 하지 않는다. 그런 단계가 오면 끝: 으로 사용자가 직접 하라고 알린다.
 - 같은 동작을 반복하지 않는다. 목표를 이뤘거나 더 할 게 없으면 바로 끝: 을 쓴다."""
 
     private val readPageJs = """(function(){
@@ -1328,13 +1345,14 @@ var els=document.querySelectorAll('a[href],button,input,textarea,select,[role=bu
 for(var i=0;i<els.length&&out.length<40;i++){var e=els[i];
  var r=e.getBoundingClientRect(); if(r.width<2||r.height<2) continue;
  var st=getComputedStyle(e); if(st.visibility=='hidden'||st.display=='none') continue;
- var type=(e.type||'').toLowerCase(); if(type=='hidden'||type=='password') continue;
- var label=(e.innerText||e.value||e.placeholder||e.getAttribute('aria-label')||e.title||'').trim().replace(/\s+/g,' ').slice(0,60);
+ var type=(e.type||'').toLowerCase(); if(type=='hidden') continue;
+ var pw=(type=='password');
+ var label=(e.innerText||(pw?'':e.value)||e.placeholder||e.getAttribute('aria-label')||e.title||'').trim().replace(/\s+/g,' ').slice(0,60);
  if(!label&&e.tagName=='A'){var im=e.querySelector('img'); if(im) label=(im.alt||'').trim();}
  var isIn=(e.tagName=='INPUT'||e.tagName=='TEXTAREA');
  if(!label&&!isIn) continue;
  n++; e.setAttribute('data-nao-id',n);
- var k=e.tagName=='A'?'링크':isIn?'입력칸':e.tagName=='SELECT'?'선택':'버튼';
+ var k=e.tagName=='A'?'링크':pw?'비밀번호칸':isIn?'입력칸':e.tagName=='SELECT'?'선택':'버튼';
  out.push({id:n,k:k,t:label||(e.name||'')});
 }
 var txt=(document.body?document.body.innerText:'').replace(/[ \t]+/g,' ').replace(/\n\s*\n+/g,'\n').slice(0,1500);
@@ -1357,15 +1375,85 @@ return JSON.stringify({title:document.title||'',url:location.href,items:out,text
         head.addView(icon(R.drawable.ic_globe, BLUE, 18))
         browserTitle = text("나오의 브라우저", 13f, TEXT, fSemi).apply { maxLines = 1; ellipsize = TextUtils.TruncateAt.END }
         head.addView(browserTitle, LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f).apply { leftMargin = dp(8) })
+        head.addView(text("뒤로", 13f, SUB, fSemi).apply {
+            setPadding(dp(8), dp(4), dp(8), dp(4))
+            pressable { webView?.let { if (it.canGoBack()) it.goBack() } }
+        })
+        head.addView(text("크게", 13f, SUB, fSemi).apply {
+            setPadding(dp(8), dp(4), dp(8), dp(4))
+            pressable { setBrowserBig(!browserBig); this.text = if (browserBig) "작게" else "크게" }
+        })
         head.addView(text("닫기", 13f, BLUE, fSemi).apply {
-            setPadding(dp(10), dp(4), dp(10), dp(4))
-            pressable { if (agentRunning) { agentStop = true; toast("멈추는 중이에요") } else browserPanel.visibility = View.GONE }
+            setPadding(dp(8), dp(4), dp(10), dp(4))
+            pressable {
+                android.webkit.CookieManager.getInstance().flush()
+                if (agentRunning) stopAgent() else { browserPanel.visibility = View.GONE; hideKeyboard() }
+            }
         })
         browserPanel.addView(head)
+        // 나오가 사용자에게 넘겨 줄 때 (비밀번호 등): 안내 + 계속 버튼
+        handoffBar = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL
+            setBackgroundColor(BLUE_SOFT)
+            setPadding(dp(14), dp(10), dp(10), dp(10))
+            visibility = View.GONE
+        }
+        handoffText = text("", 13f, TEXT, fSemi, 1.3f)
+        handoffBar.addView(handoffText, LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f))
+        handoffBar.addView(text("다 했어", 13f, Color.WHITE, fSemi).apply {
+            background = rounded(BLUE, 10)
+            setPadding(dp(12), dp(7), dp(12), dp(7))
+            pressable { resumeFromHandoff() }
+        }, LinearLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT).apply { leftMargin = dp(8) })
+        browserPanel.addView(handoffBar)
         val h = (resources.displayMetrics.heightPixels * 0.42).toInt()
         body.addView(browserPanel, FrameLayout.LayoutParams(MATCH_PARENT, h, Gravity.TOP).apply {
             setMargins(dp(12), dp(4), dp(12), 0)
         })
+    }
+
+    private fun setBrowserBig(big: Boolean) {
+        browserBig = big
+        val lp = browserPanel.layoutParams as FrameLayout.LayoutParams
+        val full = if (body.height > 0) body.height else resources.displayMetrics.heightPixels
+        lp.height = if (big) full - dp(8) else (resources.displayMetrics.heightPixels * 0.42).toInt()
+        browserPanel.layoutParams = lp
+    }
+
+    /** 목록에서 직접 여는 브라우저: 미리 로그인해 두면 나오가 그 상태로 쓴다 */
+    private fun openBrowser() {
+        browserPanel.visibility = View.VISIBLE
+        setBrowserBig(true)
+        val wv = ensureWebView()
+        if (wv.url.isNullOrEmpty() || wv.url == "about:blank") wv.loadUrl("https://m.naver.com")
+        browserTitle.text = "브라우저 · 여기서 로그인해 두면 나오가 그대로 써"
+    }
+
+    /** 사람이 해야 하는 일(비밀번호 등)을 사용자에게 넘긴다. 다 하면 then() */
+    private fun handoff(what: String, then: () -> Unit) {
+        handoffText.text = "나오: $what\n브라우저에서 직접 하고 '다 했어'를 눌러 줘."
+        handoffBar.visibility = View.VISIBLE
+        handoffContinue = then
+        setBrowserBig(true)
+        browserTitle.text = "너를 기다리는 중"
+    }
+
+    private fun resumeFromHandoff() {
+        val next = handoffContinue ?: return
+        handoffContinue = null
+        handoffBar.visibility = View.GONE
+        hideKeyboard()
+        android.webkit.CookieManager.getInstance().flush()
+        setBrowserBig(false)
+        next()
+    }
+
+    /** 브라우저 일 멈추기 (기다리는 중이어도 바로 멈춤) */
+    private fun stopAgent() {
+        agentStop = true
+        NaoBrain.stop()
+        toast("멈추는 중이에요")
+        if (handoffContinue != null) resumeFromHandoff()
     }
 
     private fun ensureWebView(): android.webkit.WebView {
@@ -1373,6 +1461,11 @@ return JSON.stringify({title:document.title||'',url:location.href,items:out,text
         val wv = android.webkit.WebView(this).apply {
             settings.javaScriptEnabled = true
             settings.domStorageEnabled = true
+            // 로그인이 유지되게 쿠키 저장 + 일반 크롬처럼 보이게 ('wv' 표시 빼기)
+            android.webkit.CookieManager.getInstance().setAcceptCookie(true)
+            android.webkit.CookieManager.getInstance().setAcceptThirdPartyCookies(this, true)
+            settings.userAgentString = settings.userAgentString.replace("; wv", "")
+            settings.javaScriptCanOpenWindowsAutomatically = true
             settings.loadWithOverviewMode = true
             settings.useWideViewPort = true
             webViewClient = object : android.webkit.WebViewClient() {
@@ -1396,7 +1489,7 @@ return JSON.stringify({title:document.title||'',url:location.href,items:out,text
         refreshButtons()
         hideKeyboard()
         browserPanel.visibility = View.VISIBLE
-        ensureWebView().loadUrl("about:blank")
+        ensureWebView()
         browserTitle.text = "나오가 브라우저 쓰는 중 · 0/$AGENT_MAX_STEPS"
         proc.status("브라우저 사용 중")
         proc.add("브라우저 목표: $goal")
@@ -1471,6 +1564,15 @@ return JSON.stringify({title:document.title||'',url:location.href,items:out,text
             done.add(desc); proc.add("${n}단계: $desc")
             waitLoad { agentStep(goal, n + 1, done, box, 0) }
         }
+        fun askUser(what: String) {
+            proc.add("${n}단계: 너에게 부탁함 — $what")
+            proc.status("너를 기다리는 중")
+            handoff(what) {
+                done.add("사용자가 직접 함: $what")
+                proc.add("너가 끝냄")
+                waitLoad { agentStep(goal, n + 1, done, box, 0) }
+            }
+        }
         fun bad(why: String) {
             proc.add("${n}단계: 이해 못 한 동작 ($why)")
             if (fails >= 1) agentFinish(box, "브라우저를 다루다가 막혔어. 지금 화면을 직접 확인해 줘.", done)
@@ -1499,7 +1601,7 @@ return JSON.stringify({title:document.title||'',url:location.href,items:out,text
                     proc.add("${n}단계: '$lb'는 위험할 수 있어서 사용자에게 물어봄")
                     var decided = false
                     sheet("나오가 이걸 누르려고 해요") { b, d ->
-                        b.addView(text("'$lb'\n\n결제, 로그인, 삭제 같은 일일 수 있어요. 누를까요?", 15f, SUB, line = 1.4f))
+                        b.addView(text("'$lb'\n\n결제, 송금, 삭제 같은 일일 수 있어요. 누를까요?", 15f, SUB, line = 1.4f))
                         b.addView(buttonsRow(
                             pill("그만하기", false) { decided = true; d.dismiss(); agentFinish(box, "'$lb' 단계는 너가 직접 해 줘. 지금 브라우저 화면을 확인해 줘.", done) },
                             pill("누르기", true) { decided = true; d.dismiss(); doClick() },
@@ -1511,10 +1613,16 @@ return JSON.stringify({title:document.title||'',url:location.href,items:out,text
             head.startsWith("입력") -> {
                 val id = Regex("^\\s*(\\d+)").find(arg)?.groupValues?.get(1) ?: return bad("번호 없음")
                 val value = arg.substringAfter('|', arg.substringAfter(id)).trim()
-                val js = "(function(){var e=document.querySelector('[data-nao-id=\"$id\"]');if(!e)return 'no';e.focus();" +
+                val js = "(function(){var e=document.querySelector('[data-nao-id=\"$id\"]');if(!e)return 'no';if((e.type||'').toLowerCase()=='password')return 'pw';e.focus();" +
                     "var d=Object.getOwnPropertyDescriptor(Object.getPrototypeOf(e),'value');var v=${org.json.JSONObject.quote(value)};" +
                     "if(d&&d.set)d.set.call(e,v);else e.value=v;e.dispatchEvent(new Event('input',{bubbles:true}));e.dispatchEvent(new Event('change',{bubbles:true}));return 'ok';})()"
-                wv.evaluateJavascript(js) { r -> if (r?.contains("no") == true) bad("[$id]을 못 찾음") else next("입력 [$id] '$value'") }
+                wv.evaluateJavascript(js) { r ->
+                    when {
+                        r?.contains("pw") == true -> askUser("비밀번호는 내가 넣지 않을게. 비밀번호를 넣고 로그인까지 해 줘.")
+                        r?.contains("no") == true -> bad("[$id]을 못 찾음")
+                        else -> next("입력 [$id] '$value'")
+                    }
+                }
             }
             head.startsWith("엔터") -> {
                 val id = Regex("\\d+").find(arg)?.value ?: return bad("번호 없음")
@@ -1522,6 +1630,7 @@ return JSON.stringify({title:document.title||'',url:location.href,items:out,text
                     "if(f){if(f.requestSubmit)f.requestSubmit();else f.submit();}else{e.dispatchEvent(new KeyboardEvent('keydown',{key:'Enter',keyCode:13,bubbles:true}));}return 'ok';})()"
                 wv.evaluateJavascript(js) { r -> if (r?.contains("no") == true) bad("[$id]을 못 찾음") else next("엔터 [$id]") }
             }
+            head.startsWith("직접") -> askUser(arg.ifEmpty { "이 단계는 직접 해 줘." })
             head.startsWith("스크롤") -> { wv.evaluateJavascript("window.scrollBy(0, window.innerHeight*0.8)", null); next("스크롤") }
             head.startsWith("뒤로") -> { if (wv.canGoBack()) wv.goBack(); next("뒤로") }
             else -> bad(line.take(40))
@@ -1531,6 +1640,10 @@ return JSON.stringify({title:document.title||'',url:location.href,items:out,text
     private fun agentFinish(box: LinearLayout, result: String, done: List<String>, finished: Boolean = false) {
         val proc = procOf(box)
         agentRunning = false; agentStop = false
+        handoffContinue = null
+        handoffBar.visibility = View.GONE
+        setBrowserBig(false)
+        android.webkit.CookieManager.getInstance().flush()
         val url = webView?.url?.takeIf { it.startsWith("http") }
         proc.add(if (finished) "브라우저 일 끝 (${done.size}단계)" else "브라우저 일 중단 (${done.size}단계)")
         proc.finish()
@@ -2032,6 +2145,7 @@ return JSON.stringify({title:document.title||'',url:location.href,items:out,text
             if (count != null) addView(text(count, 13f, SUB))
             pressable(onClick)
         }
+        foot.addView(footRow(R.drawable.ic_globe, "브라우저 (로그인해 두기)", null) { closePanel(); openBrowser() })
         foot.addView(footRow(R.drawable.ic_memory, "기억", store.memoryCount().toString()) { memoryManager() })
         foot.addView(footRow(R.drawable.ic_skill, "스킬", store.skills.size.toString()) { skillManager() })
         foot.addView(footRow(R.drawable.ic_export, "모든 대화 파일로 저장", null) { saveFile("나오-전체대화.md", REQ_SAVE_ALL) })
