@@ -611,7 +611,7 @@ class MainActivity : Activity() {
 
     /** 지금 방에 맞는 설정서 (기본 + 기억 + 이 방에서 켠 스킬) */
     private fun promptFor(room: Store.Room): String =
-        NaoBrain.buildPrompt(store.memoryText(), store.skills.filter { it.id in room.skills })
+        NaoBrain.buildPrompt(store.memoryText(), store.skills)
 
     private fun keyFor(room: Store.Room, prompt: String) = room.id + "|" + prompt.hashCode()
 
@@ -790,7 +790,7 @@ class MainActivity : Activity() {
             "파이썬으로 계산기 짜 줘" to "파이썬으로 계산기 짜 줘",
             "오늘 할 일 정리해 줘" to "오늘 할 일 정리해 줘: ",
             "나에 대해 기억시키기" to "기억해 ",
-            "긴 글 요약하기" to "/요약 ",
+            "긴 글 요약하기" to "이 글 요약해 줘: ",
         )
         val grid = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         ideas.chunked(2).forEach { row ->
@@ -1054,9 +1054,6 @@ class MainActivity : Activity() {
 
     private val rememberCmd = Regex("^(기억해줘|기억해 줘|기억해)[\\s:,.]+(.+)$", RegexOption.DOT_MATCHES_ALL)
     private val forgetCmd = Regex("^(잊어줘|잊어 줘|잊어|까먹어)[\\s:,.]+(.+)$", RegexOption.DOT_MATCHES_ALL)
-    private val skillCmd = Regex("^/(\\S+)\\s*(.*)$", RegexOption.DOT_MATCHES_ALL)
-    private val searchCmd = Regex("^/(검색|웹)\\s+(.+)$", RegexOption.DOT_MATCHES_ALL)
-    private val browserCmd = Regex("^/(브라우저|웹사이트)\\s+(.+)$", RegexOption.DOT_MATCHES_ALL)
     /** 나오가 답 끝에 붙이는 기억 표시: [기억+ 폴더: …] [기억~ 폴더: 예전 => 새] [기억- 폴더: …] */
     private val memTag = Regex("\\[\\s*기억\\s*([+~\\-])\\s*([^:\\]]*?)\\s*:\\s*([^\\]]+)\\]")
     /** 나오가 스스로 도구를 쓰겠다는 표시: [검색: …] [브라우저: …] */
@@ -1103,29 +1100,8 @@ class MainActivity : Activity() {
             }
         }
 
-        // 2) 직접 시키는 명령: /검색 질문, /브라우저 할 일
-        var forced: Pair<String, String>? = null
-        var question = t
-        searchCmd.find(t)?.let { m -> forced = "검색" to m.groupValues[2].trim(); question = m.groupValues[2].trim() }
-        browserCmd.find(t)?.let { m -> forced = "브라우저" to m.groupValues[2].trim(); question = m.groupValues[2].trim() }
-
-        // 3) /스킬이름 으로 시작하면 그 스킬의 지시문을 이번 말에만 붙인다
-        var toBrain = question
-        var skillUsed: String? = null
-        if (forced == null) skillCmd.find(question)?.let { m ->
-            val name = m.groupValues[1]
-            val sk = store.skills.firstOrNull { it.name.replace(" ", "") == name }
-            if (sk == null) {
-                localReply(room, t, "'$name' 스킬이 없어. 있는 스킬: " +
-                    store.skills.joinToString(", ") { "/" + it.name.replace(" ", "") }.ifEmpty { "없음" } +
-                    "\n직접 시키기: /검색 (질문), /브라우저 (할 일)")
-                return
-            }
-            val req = m.groupValues[2].trim().ifEmpty { "이 스킬대로 도와줘." }
-            question = req
-            skillUsed = sk.name
-            toBrain = "[이번에 쓸 스킬: ${sk.name}]\n${sk.instructions}\n\n[요청]\n$req"
-        }
+        // /검색, /브라우저, /스킬 같은 명령은 없앴다. 검색·브라우저·스킬은 나오가 스스로 판단해서 쓴다.
+        var toBrain = t
         if (toBrain.isEmpty()) toBrain = "이 사진에 대해 설명해 줘."
 
         addUserBubble(t, image = image)
@@ -1134,20 +1110,11 @@ class MainActivity : Activity() {
         val box = newAnswerBox()
         val proc = Proc(box)
         proc.add("질문 받음" + if (image != null) " (사진 1장)" else "")
-        val skillsOn = store.skills.filter { it.id in room.skills }.map { it.name }
-        if (store.memoryCount() > 0 || skillsOn.isNotEmpty())
-            proc.add("참고: 기억 ${store.memoryCount()}개" + if (skillsOn.isNotEmpty()) ", 켠 스킬 ${skillsOn.joinToString()}" else "")
-        skillUsed?.let { proc.add("스킬 사용: $it") }
+        if (store.memoryCount() > 0 || store.skills.isNotEmpty())
+            proc.add("참고: 기억 ${store.memoryCount()}개, 쓸 수 있는 스킬 ${store.skills.size}개")
         renderAnswer(box, "", waiting = true)
 
-        val f = forced
-        val run = {
-            when (f?.first) {
-                "검색" -> { proc.add("직접 시킴: 웹 검색"); webThenAsk(f!!.second, toBrain, box, image) }
-                "브라우저" -> { proc.add("직접 시킴: 브라우저 사용"); browserTask(f!!.second, box) }
-                else -> ask(toBrain, box, image)
-            }
-        }
+        val run = { ask(toBrain, box, image) }
         if (NaoBrain.state != NaoBrain.State.READY) {
             // 두뇌가 아직 깨는 중이면 기다렸다가 실행한다
             proc.status("두뇌가 깨는 중이라 기다리는 중")
@@ -1219,7 +1186,12 @@ class MainActivity : Activity() {
             changed.forEach { proc.add(it) }
             proc.add("답 완성 (${(System.currentTimeMillis() - started) / 100 / 10.0}초)")
             proc.finish()
-            if (shown.isEmpty()) {
+            if (shown.isEmpty() && changed.isNotEmpty()) {
+                // 나오가 기억 표시만 쓰고 말을 안 했을 때: 짧게 대답을 채운다
+                val reply = if (ops.any { it.first == '-' }) "알겠어, 잊을게." else "알겠어, 기억해 둘게."
+                renderAnswer(box, reply, done = true)
+                store.addMessage(room, Store.Msg(false, reply, steps = proc.steps.toList()))
+            } else if (shown.isEmpty()) {
                 renderAnswer(box, if (ok) "(대답이 멈췄어)" else "문제가 생겼어. 한 번 더 말해 줘.", done = true)
             } else {
                 val finalText = shown
@@ -1418,7 +1390,7 @@ return JSON.stringify({title:document.title||'',url:location.href,items:out,text
             setPadding(dp(8), dp(4), dp(10), dp(4))
             pressable {
                 android.webkit.CookieManager.getInstance().flush()
-                if (agentRunning) stopAgent() else { browserPanel.visibility = View.GONE; hideKeyboard() }
+                if (agentRunning) stopAgent() else hideBrowser()
             }
         })
         browserPanel.addView(head)
@@ -1439,22 +1411,51 @@ return JSON.stringify({title:document.title||'',url:location.href,items:out,text
         handoffBar.addView(handoffBtn, LinearLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT).apply { leftMargin = dp(8) })
         browserPanel.addView(handoffBar)
         val h = (resources.displayMetrics.heightPixels * 0.42).toInt()
-        body.addView(browserPanel, FrameLayout.LayoutParams(MATCH_PARENT, h, Gravity.TOP).apply {
-            setMargins(dp(12), dp(4), dp(12), 0)
+        // 대화 화면(body)이 아니라 맨 바깥(frame)에 붙인다. body는 화면을 바꿀 때 통째로 비워져서
+        // 예전에는 브라우저 창이 떨어져 나가 안 보이고 눌리지도 않았다.
+        frame.addView(browserPanel, FrameLayout.LayoutParams(MATCH_PARENT, h, Gravity.TOP).apply {
+            setMargins(dp(8), dp(52), dp(8), 0)
         })
     }
 
     private fun setBrowserBig(big: Boolean) {
         browserBig = big
         val lp = browserPanel.layoutParams as FrameLayout.LayoutParams
-        val full = if (body.height > 0) body.height else resources.displayMetrics.heightPixels
-        lp.height = if (big) full - dp(8) else (resources.displayMetrics.heightPixels * 0.42).toInt()
+        lp.height = if (big) MATCH_PARENT else (resources.displayMetrics.heightPixels * 0.42).toInt()
+        lp.topMargin = if (big) dp(4) else dp(52)
+        lp.bottomMargin = if (big) dp(4) else 0
         browserPanel.layoutParams = lp
+    }
+
+    private var browserBack: OnBackInvokedCallback? = null
+
+    /** 브라우저 창 보이기 (뒤로 가기 = 브라우저 뒤로, 더 갈 곳 없으면 닫기) */
+    private fun showBrowser() {
+        browserPanel.visibility = View.VISIBLE
+        browserPanel.bringToFront()
+        if (Build.VERSION.SDK_INT >= 33 && browserBack == null) {
+            browserBack = OnBackInvokedCallback {
+                val wv = webView
+                when {
+                    wv != null && wv.canGoBack() -> wv.goBack()
+                    agentRunning -> stopAgent()
+                    else -> hideBrowser()
+                }
+            }.also { onBackInvokedDispatcher.registerOnBackInvokedCallback(OnBackInvokedDispatcher.PRIORITY_OVERLAY, it) }
+        }
+    }
+
+    private fun hideBrowser() {
+        browserPanel.visibility = View.GONE
+        hideKeyboard()
+        android.webkit.CookieManager.getInstance().flush()
+        if (Build.VERSION.SDK_INT >= 33) browserBack?.let { onBackInvokedDispatcher.unregisterOnBackInvokedCallback(it) }
+        browserBack = null
     }
 
     /** 목록에서 직접 여는 브라우저: 미리 로그인해 두면 나오가 그 상태로 쓴다 */
     private fun openBrowser() {
-        browserPanel.visibility = View.VISIBLE
+        showBrowser()
         setBrowserBig(true)
         val wv = ensureWebView()
         if (wv.url.isNullOrEmpty() || wv.url == "about:blank") wv.loadUrl("https://m.naver.com")
@@ -1468,7 +1469,10 @@ return JSON.stringify({title:document.title||'',url:location.href,items:out,text
         handoffAction = { resumeFromHandoff() }
         handoffBar.visibility = View.VISIBLE
         handoffContinue = then
+        showBrowser()
         setBrowserBig(true)
+        browserPanel.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
+        toast("나오가 부탁할 게 있어요")
         browserTitle.text = "너를 기다리는 중"
     }
 
@@ -1491,6 +1495,7 @@ return JSON.stringify({title:document.title||'',url:location.href,items:out,text
             handoffBar.visibility = View.GONE
             try { startActivity(Intent(Intent.ACTION_VIEW, android.net.Uri.parse(url))) } catch (_: Throwable) { toast("열 수 있는 브라우저가 없어요") }
         }
+        showBrowser()
         handoffBar.visibility = View.VISIBLE
     }
 
@@ -1548,7 +1553,7 @@ return JSON.stringify({title:document.title||'',url:location.href,items:out,text
         agentRunning = true; agentStop = false
         refreshButtons()
         hideKeyboard()
-        browserPanel.visibility = View.VISIBLE
+        showBrowser()
         ensureWebView()
         browserTitle.text = "나오가 브라우저 쓰는 중 · 0/$AGENT_MAX_STEPS"
         proc.status("브라우저 사용 중")
@@ -1718,9 +1723,9 @@ return JSON.stringify({title:document.title||'',url:location.href,items:out,text
             setPadding(dp(12), dp(8), dp(12), dp(8))
             addView(icon(R.drawable.ic_globe, BLUE, 16))
             addView(text("브라우저 보기", 13f, BLUE, fSemi), LinearLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT).apply { leftMargin = dp(6) })
-            pressable { browserPanel.visibility = if (browserPanel.visibility == View.VISIBLE) View.GONE else View.VISIBLE }
+            pressable { if (browserPanel.visibility == View.VISIBLE) hideBrowser() else { showBrowser(); setBrowserBig(true) } }
         }, LinearLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT).apply { topMargin = dp(6) })
-        ui.postDelayed({ if (!agentRunning) browserPanel.visibility = View.GONE }, 2500)
+        ui.postDelayed({ if (!agentRunning && handoffContinue == null) hideBrowser() }, 2500)
         scrollToBottom()
         refreshButtons()
     }
@@ -1877,40 +1882,12 @@ return JSON.stringify({title:document.title||'',url:location.href,items:out,text
     private fun roomMenu(room: Store.Room = store.current) {
         hideKeyboard()
         sheet(room.title) { box, d ->
-            val on = room.skills.count { id -> store.skills.any { it.id == id } }
-            box.addView(sheetRow("이 대화에서 쓸 스킬", if (on > 0) "${on}개 켜짐" else "꺼짐", R.drawable.ic_skill) { d.dismiss(); pickRoomSkills(room) })
             box.addView(sheetRow("이름 바꾸기", iconRes = R.drawable.ic_new_chat) { d.dismiss(); renameRoom(room) })
             box.addView(sheetRow("공유하기", "카톡, 메모 등으로 보내기", R.drawable.ic_export) { d.dismiss(); shareText(store.exportRoom(room), room.title) })
             box.addView(sheetRow("파일로 저장", ".md 파일로 저장 위치 고르기", R.drawable.ic_copy) {
                 d.dismiss(); exportTarget = room; saveFile("나오-${safeName(room.title)}.md", REQ_SAVE_ROOM)
             })
             box.addView(sheetRow("이 대화 지우기", danger = true, iconRes = R.drawable.ic_stop) { d.dismiss(); confirmDelete(room) })
-        }
-    }
-
-    private fun pickRoomSkills(room: Store.Room) {
-        if (store.skills.isEmpty()) { toast("스킬이 없어요. 목록 → 스킬에서 만들어 주세요."); return }
-        val checked = store.skills.map { it.id in room.skills }.toMutableList()
-        sheet("이 대화에서 항상 쓸 스킬") { box, d ->
-            box.addView(text("켜 둔 스킬은 이 대화방의 모든 말에 적용돼요.", 14f, SUB))
-            store.skills.forEachIndexed { i, s ->
-                lateinit var row: LinearLayout
-                val mark = text(if (checked[i]) "켜짐" else "꺼짐", 13f, if (checked[i]) BLUE else SUB, fSemi)
-                row = sheetRow(s.name, s.whenToUse.ifEmpty { null }) {
-                    checked[i] = !checked[i]
-                    mark.text = if (checked[i]) "켜짐" else "꺼짐"
-                    mark.setTextColor(if (checked[i]) BLUE else SUB)
-                    row.background = rounded(if (checked[i]) BLUE_SOFT else SURFACE, 14)
-                }
-                row.addView(mark)
-                if (checked[i]) row.background = rounded(BLUE_SOFT, 14)
-                box.addView(row)
-            }
-            box.addView(pill("저장", true) {
-                room.skills.clear()
-                store.skills.forEachIndexed { i, s -> if (checked[i]) room.skills.add(s.id) }
-                store.saveRoom(room); updateStatus(); d.dismiss(); toast("다음 말부터 적용돼요")
-            }, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { topMargin = dp(18) })
         }
     }
 
