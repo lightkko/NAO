@@ -1594,7 +1594,7 @@ return JSON.stringify({u:!!user,p:!!pw,host:location.host});})()"""
             hideKeyboard()
             procOf(box).add("로그인 정보 넣음 (나오는 내용을 몰라)")
             removeAskCard()
-            afterLoginSubmit(box, hasPw) { fillLogin(u, p) }
+            afterLoginSubmit(box, hasPw) { done -> fillLogin(u, p, done) }
         } else pill("다 했어", true) { resumeFromHandoff() }
         card.addView(buttonsRow(openBtn, okBtn), LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { topMargin = dp(12) })
         card.addView(text("그만하기", 13f, SUB, fSemi).apply {
@@ -1624,11 +1624,15 @@ return JSON.stringify({u:!!user,p:!!pw,host:location.host});})()"""
     private var handoffNote: String? = null
 
     /** 로그인 정보를 넣은 뒤: 페이지가 넘어갈 때까지 기다렸다가 로그인이 됐는지 본다 */
-    private fun afterLoginSubmit(box: LinearLayout, hadPw: Boolean, fill: () -> Unit) {
+    private fun afterLoginSubmit(box: LinearLayout, hadPw: Boolean, fill: (() -> Unit) -> Unit) {
         val wv = webView ?: return resumeFromHandoff()
         val before = wv.url
+        procOf(box).status("로그인 정보 넣는 중")
+        fill { startPolling(box, hadPw, wv, before) }
+    }
+
+    private fun startPolling(box: LinearLayout, hadPw: Boolean, wv: android.webkit.WebView, before: String?) {
         procOf(box).status("로그인 확인 중")
-        fill()
         val start = System.currentTimeMillis()
         val poll = object : Runnable {
             override fun run() {
@@ -1668,7 +1672,9 @@ return JSON.stringify({u:!!user,p:!!pw,host:location.host});})()"""
                                 val page = (try { org.json.JSONTokener(t).nextValue() as? String } catch (_: Throwable) { null }) ?: ""
                                 val hint = Regex("[^.!?\\n]*(비밀번호|아이디|자동입력|올바르지|잘못|확인해|다시|incorrect|wrong|try again|captcha)[^.!?\\n]*")
                                     .find(page)?.value?.trim()?.take(80)
-                                if (loginFails >= 3) {
+                                if (Regex("자동입력|보안문자|보안 문자|captcha|로봇이 아닙니다|not a robot", RegexOption.IGNORE_CASE).containsMatchIn(page)) {
+                                    showAskCard(box, "자동입력 방지 문자가 떴어. '브라우저에서 직접'을 눌러서 그 문자를 넣고 로그인한 다음 '다 했어'를 눌러 줘.", false, false, o?.optString("host") ?: "")
+                                } else if (loginFails >= 3) {
                                     showAskCard(box, "로그인이 계속 안 돼. '브라우저에서 직접'으로 확인해 줘." + (hint?.let { "\n사이트 안내: $it" } ?: ""), false, false, o?.optString("host") ?: "")
                                 } else {
                                     showAskCard(box, "로그인이 안 된 것 같아. 다시 넣어 줘." + (hint?.let { "\n사이트 안내: $it" } ?: ""), u, p, o?.optString("host") ?: "")
@@ -1723,7 +1729,7 @@ return JSON.stringify({is:is,code:!!code,msg:m?m[0].trim().slice(0,90):'',host:l
             hideKeyboard()
             removeAskCard()
             procOf(box).add(if (hasCode) "인증번호 넣음" else "폰에서 승인했다고 함")
-            afterLoginSubmit(box, true) { if (!c.isNullOrEmpty()) fillCode(c) }
+            afterLoginSubmit(box, true) { done -> if (!c.isNullOrEmpty()) typeAndSubmit(listOf("[data-nao-login=c]" to c), done) else done() }
         }
         card.addView(buttonsRow(openBtn, okBtn), LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { topMargin = dp(12) })
         card.addView(text("그만하기", 13f, SUB, fSemi).apply {
@@ -1740,26 +1746,65 @@ return JSON.stringify({is:is,code:!!code,msg:m?m[0].trim().slice(0,90):'',host:l
         codeField?.let { f -> f.postDelayed({ f.requestFocus() }, 250) }
     }
 
-    /** 인증번호를 칸에 넣고 확인/다음 버튼을 누른다 */
-    private fun fillCode(c: String) {
-        val js = """(function(v){var e=document.querySelector('[data-nao-login=c]');if(!e)return 'no';e.focus();var d=Object.getOwnPropertyDescriptor(Object.getPrototypeOf(e),'value');if(d&&d.set)d.set.call(e,v);else e.value=v;e.dispatchEvent(new Event('input',{bubbles:true}));e.dispatchEvent(new Event('change',{bubbles:true}));
-var f=e.form;var btn=f?f.querySelector('button[type=submit],input[type=submit]'):null;
-if(!btn){btn=[].slice.call(document.querySelectorAll('button,[role=button],input[type=submit]')).filter(function(b){return /확인|다음|인증|로그인|next|verify|submit|continue/i.test(b.innerText||b.value||'')})[0];}
-if(btn){btn.click();return 'click';}if(f){if(f.requestSubmit)f.requestSubmit();else f.submit();return 'submit';}return 'none';})(${org.json.JSONObject.quote(c)})"""
-        webView?.evaluateJavascript(js, null)
+    /**
+     * 받은 아이디·비밀번호를 페이지 칸에 '진짜 키보드로 치듯이' 한 글자씩 넣고 엔터를 누른다.
+     * 네이버 같은 곳은 스크립트로 값만 바꾸면 자동 입력으로 보고 '비밀번호가 틀렸다'고 막아서,
+     * 안드로이드 키 이벤트를 웹뷰에 직접 보낸다 (사이트 입장에서는 사람이 친 것과 같음).
+     */
+    private fun fillLogin(u: String?, p: String?, done: () -> Unit) {
+        val list = mutableListOf<Pair<String, String>>()
+        if (!u.isNullOrEmpty()) list.add("[data-nao-login=u]" to u)
+        if (!p.isNullOrEmpty()) list.add("[data-nao-login=p]" to p)
+        typeAndSubmit(list, done)
     }
 
-    /** 받은 아이디·비밀번호를 페이지 칸에 넣고 로그인(다음) 버튼을 누른다 */
-    private fun fillLogin(u: String?, p: String?) {
-        val q = { s: String? -> if (s.isNullOrEmpty()) "null" else org.json.JSONObject.quote(s) }
-        val js = """(function(u,p){function put(e,v){if(!e||v==null)return;e.focus();var d=Object.getOwnPropertyDescriptor(Object.getPrototypeOf(e),'value');if(d&&d.set)d.set.call(e,v);else e.value=v;e.dispatchEvent(new Event('input',{bubbles:true}));e.dispatchEvent(new Event('change',{bubbles:true}));}
-var ue=document.querySelector('[data-nao-login=u]'),pe=document.querySelector('[data-nao-login=p]');put(ue,u);put(pe,p);
-var t=pe||ue;if(!t)return 'no';var f=t.form;
+    private fun typeAndSubmit(fields: List<Pair<String, String>>, done: () -> Unit) {
+        val wv = webView ?: return done()
+        // 안 보이는 창은 키 입력을 못 받아서, 치는 동안만 거의 투명하게 보이게 한다
+        val wasHidden = browserPanel.visibility != View.VISIBLE
+        if (wasHidden) { browserPanel.alpha = 0.02f; browserPanel.visibility = View.VISIBLE }
+        wv.isFocusableInTouchMode = true
+        wv.requestFocus()
+        val kcm = android.view.KeyCharacterMap.load(android.view.KeyCharacterMap.VIRTUAL_KEYBOARD)
+        val before = wv.url
+        fun finish() {
+            // 엔터 (사람이 누른 것처럼)
+            wv.dispatchKeyEvent(android.view.KeyEvent(android.view.KeyEvent.ACTION_DOWN, android.view.KeyEvent.KEYCODE_ENTER))
+            wv.dispatchKeyEvent(android.view.KeyEvent(android.view.KeyEvent.ACTION_UP, android.view.KeyEvent.KEYCODE_ENTER))
+            ui.postDelayed({
+                // 엔터로 안 넘어가면 로그인/다음 버튼을 누른다
+                if (wv.url == before && !pageLoading) wv.evaluateJavascript("""(function(){var t=document.querySelector('[data-nao-login=p]')||document.querySelector('[data-nao-login=c]')||document.querySelector('[data-nao-login=u]');var f=t?t.form:null;
 var btn=f?f.querySelector('button[type=submit],input[type=submit]'):null;
-if(!btn){btn=[].slice.call(document.querySelectorAll('button,[role=button],input[type=submit]')).filter(function(b){return /로그인|다음|next|sign in|log in|확인/i.test(b.innerText||b.value||'')})[0];}
-if(btn){btn.click();return 'click';}if(f){if(f.requestSubmit)f.requestSubmit();else f.submit();return 'submit';}
-t.dispatchEvent(new KeyboardEvent('keydown',{key:'Enter',keyCode:13,bubbles:true}));return 'enter';})(${q(u)},${q(p)})"""
-        webView?.evaluateJavascript(js, null)
+if(!btn){btn=[].slice.call(document.querySelectorAll('button,[role=button],input[type=submit]')).filter(function(b){return /로그인|다음|확인|인증|next|sign in|log in|verify|continue/i.test(b.innerText||b.value||'')})[0];}
+if(btn){btn.click();return 'click';}return 'none';})()""", null)
+                ui.postDelayed({
+                    if (wasHidden && browserPanel.alpha < 0.5f) { browserPanel.visibility = View.INVISIBLE; browserPanel.alpha = 1f }
+                    hideKeyboard()
+                    done()
+                }, 400)
+            }, 1800)
+        }
+        fun typeField(idx: Int) {
+            if (idx >= fields.size) { finish(); return }
+            val (sel, value) = fields[idx]
+            wv.evaluateJavascript("(function(){var e=document.querySelector('$sel');if(!e)return 'no';e.scrollIntoView({block:'center'});e.focus();if(e.select)e.select();return 'ok';})()") { r ->
+                if (r?.contains("no") == true) { typeField(idx + 1); return@evaluateJavascript }
+                val chars = value.toCharArray()
+                var i = 0
+                val step = object : Runnable {
+                    override fun run() {
+                        if (i >= chars.size) { ui.postDelayed({ typeField(idx + 1) }, 150); return }
+                        val ch = chars[i++]
+                        val evs = kcm.getEvents(charArrayOf(ch))
+                        if (evs != null) evs.forEach { wv.dispatchKeyEvent(it) }
+                        else wv.evaluateJavascript("document.execCommand('insertText',false,${org.json.JSONObject.quote(ch.toString())})", null)
+                        ui.postDelayed(this, (40..90).random().toLong())
+                    }
+                }
+                ui.postDelayed(step, 200)
+            }
+        }
+        ui.postDelayed({ typeField(0) }, 150)
     }
 
     /** 답 아래 '브라우저 보기' 칩 (누르면 열고 닫기) */
