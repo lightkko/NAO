@@ -118,11 +118,16 @@ class MainActivity : Activity() {
     private var pendingRun: (() -> Unit)? = null
 
     /** 웹 검색 켬/끔, 첨부한 사진 */
-    private var webOn = false
     private var pickedImage: String? = null
     private lateinit var attachRow: FrameLayout
     private lateinit var attachThumb: ImageView
-    private lateinit var globeBtn: ImageView
+    /** 앱 안 브라우저 (나오가 직접 조작) */
+    private var webView: android.webkit.WebView? = null
+    private lateinit var browserPanel: LinearLayout
+    private lateinit var browserTitle: TextView
+    @Volatile private var agentRunning = false
+    @Volatile private var agentStop = false
+    @Volatile private var pageLoading = false
 
     // ═════════════════════════ 작은 도구들 ═════════════════════════
 
@@ -342,6 +347,7 @@ class MainActivity : Activity() {
         }
         body.addView(chatScroll, FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT))
         root.addView(body, LinearLayout.LayoutParams(MATCH_PARENT, 0, 1f))
+        buildBrowserPanel()
 
         // ── 아래: 떠 있는 입력창 (클로드 느낌) ──
         composer = LinearLayout(this).apply {
@@ -374,12 +380,6 @@ class MainActivity : Activity() {
             setPadding(dp(8), dp(8), dp(8), dp(8))
             pressable { pickImage() }
         }, LinearLayout.LayoutParams(dp(38), dp(38)).apply { bottomMargin = dp(2) })
-        globeBtn = ImageView(this).apply {
-            setImageDrawable(getDrawable(R.drawable.ic_globe)!!.mutate().apply { setTint(TEXT) })
-            setPadding(dp(8), dp(8), dp(8), dp(8))
-            pressable { toggleWeb() }
-        }
-        inputRow.addView(globeBtn, LinearLayout.LayoutParams(dp(38), dp(38)).apply { bottomMargin = dp(2); leftMargin = dp(2) })
         input = EditText(this).apply {
             hint = "나오에게 물어보기"
             setHintTextColor(SUB)
@@ -572,7 +572,7 @@ class MainActivity : Activity() {
 
     /** 지금 방에 맞는 설정서 (기본 + 기억 + 이 방에서 켠 스킬) */
     private fun promptFor(room: Store.Room): String =
-        NaoBrain.buildPrompt(store.memory, store.skills.filter { it.id in room.skills })
+        NaoBrain.buildPrompt(store.memoryText(), store.skills.filter { it.id in room.skills })
 
     private fun keyFor(room: Store.Room, prompt: String) = room.id + "|" + prompt.hashCode()
 
@@ -644,7 +644,7 @@ class MainActivity : Activity() {
         roomTitle.text = store.current.title.let { if (it == "새 대화") "나오" else it }
         val skillCount = store.current.skills.count { id -> store.skills.any { it.id == id } }
         val extra = buildString {
-            if (store.memory.isNotEmpty()) append(" · 기억 ").append(store.memory.size)
+            if (store.memoryCount() > 0) append(" · 기억 ").append(store.memoryCount())
             if (skillCount > 0) append(" · 스킬 ").append(skillCount)
         }
         val (color, label) = when (NaoBrain.state) {
@@ -676,7 +676,11 @@ class MainActivity : Activity() {
         if (room.messages.isEmpty()) showWelcome()
         else room.messages.forEach { m ->
             if (m.fromUser) addUserBubble(m.text, animate = false, image = m.image)
-            else renderAnswer(newAnswerBox(animate = false), m.text, done = true)
+            else {
+                val box = newAnswerBox(animate = false)
+                if (m.steps.isNotEmpty()) Proc(box).apply { steps.addAll(m.steps); working = false; render() }
+                renderAnswer(box, m.text, done = true)
+            }
         }
         updateStatus()
         scrollToBottom()
@@ -767,6 +771,8 @@ class MainActivity : Activity() {
         head.addView(logo(dp(22)))
         head.addView(text("나오", 13f, SUB, fSemi), LinearLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT).apply { leftMargin = dp(8) })
         wrap.addView(head)
+        val proc = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; tag = "process"; visibility = View.GONE }
+        wrap.addView(proc, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { topMargin = dp(6) })
         val content = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; tag = "content" }
         wrap.addView(content, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { topMargin = dp(8) })
         chatList.addView(wrap, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { topMargin = dp(20) })
@@ -798,7 +804,11 @@ class MainActivity : Activity() {
     private fun renderAnswer(wrap: LinearLayout, raw: String, done: Boolean = false, waiting: Boolean = false) {
         val content = wrap.findViewWithTag<LinearLayout>("content")
         content.removeAllViews()
-        if (waiting || raw.isEmpty()) { content.addView(thinking()); return }
+        if (waiting || raw.isEmpty()) {
+            // 생각 과정 줄이 이미 '생각 중'을 보여 주면 점을 또 그리지 않는다
+            if ((wrap.tag as? Proc)?.working != true) content.addView(thinking())
+            return
+        }
         val parts = raw.split("```")
         parts.forEachIndexed { i, part ->
             if (i % 2 == 0) {
@@ -880,7 +890,7 @@ class MainActivity : Activity() {
         if (!::sendBtn.isInitialized) return
         val bg = sendBtn.background as GradientDrawable
         when {
-            NaoBrain.busy -> {
+            NaoBrain.busy || agentRunning -> {
                 bg.setColor(TEXT)
                 sendIcon.setImageDrawable(getDrawable(R.drawable.ic_stop)!!.mutate().apply { setTint(Color.WHITE) })
             }
@@ -889,38 +899,101 @@ class MainActivity : Activity() {
                 sendIcon.setImageDrawable(getDrawable(R.drawable.ic_arrow_up)!!.mutate().apply { setTint(Color.WHITE) })
             }
         }
-        val idle = !NaoBrain.busy && pendingRun == null
+        val idle = !NaoBrain.busy && !agentRunning && pendingRun == null
         newChatBtn.alpha = if (idle) 1f else 0.35f
     }
 
     private fun isIdle(): Boolean {
-        if (NaoBrain.busy || pendingRun != null) { toast("나오가 대답하는 중이에요. 끝나고 해 주세요."); return false }
+        if (NaoBrain.busy || agentRunning || pendingRun != null) { toast("나오가 대답하는 중이에요. 끝나고 해 주세요."); return false }
         return true
     }
+
+    // ═════════════════════════ 생각 과정 (평소엔 …, 누르면 자세히) ═════════════════════════
+
+    /** 답 하나의 생각 과정. 답 칸(wrap)의 tag에 붙여 둔다. */
+    inner class Proc(val wrap: LinearLayout) {
+        val steps = mutableListOf<String>()
+        var working = true
+        var expanded = false
+        var status = "생각 중"
+        private val started = System.currentTimeMillis()
+        private val box: LinearLayout = wrap.findViewWithTag("process")
+
+        init { wrap.tag = this }
+
+        private fun onUi(f: () -> Unit) { if (Looper.myLooper() == Looper.getMainLooper()) f() else ui.post { f() } }
+
+        fun add(step: String) {
+            val sec = (System.currentTimeMillis() - started) / 100 / 10.0
+            val line = "${"%.1f".format(sec)}초  $step"
+            onUi { steps.add(line); render() }
+        }
+
+        fun status(s: String) = onUi { status = s; render() }
+
+        fun finish() = onUi { working = false; render() }
+
+        fun render() {
+            box.visibility = View.VISIBLE
+            box.removeAllViews()
+            val row = LinearLayout(this@MainActivity).apply {
+                orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL
+                setPadding(0, dp(4), dp(8), dp(4))
+                pressable { expanded = !expanded; render() }
+            }
+            if (working) row.addView(thinking().apply { setPadding(0, 0, 0, 0) })
+            val label = if (working) status else "과정 보기 · ${steps.size}단계"
+            row.addView(text(label, 13f, SUB, fSemi), LinearLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT).apply {
+                leftMargin = if (working) dp(8) else 0
+            })
+            row.addView(icon(R.drawable.ic_chevron_down, SUB, 14).apply {
+                rotation = if (expanded) 180f else 0f
+                (layoutParams as LinearLayout.LayoutParams).leftMargin = dp(4)
+            })
+            box.addView(row)
+            if (expanded) {
+                val list = LinearLayout(this@MainActivity).apply {
+                    orientation = LinearLayout.VERTICAL
+                    background = rounded(SURFACE, 12)
+                    setPadding(dp(12), dp(10), dp(12), dp(10))
+                }
+                steps.forEach { s -> list.addView(text(s, 12f, SUB, fRegular, 1.35f).apply { setPadding(0, dp(2), 0, dp(2)) }) }
+                if (steps.isEmpty()) list.addView(text("아직 기록된 과정이 없어요", 12f, SUB))
+                box.addView(list, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { topMargin = dp(4) })
+            }
+        }
+    }
+
+    private fun procOf(box: LinearLayout): Proc = (box.tag as? Proc) ?: Proc(box)
 
     // ═════════════════════════ 보내기 ═════════════════════════
 
     private val rememberCmd = Regex("^(기억해줘|기억해 줘|기억해)[\\s:,.]+(.+)$", RegexOption.DOT_MATCHES_ALL)
     private val forgetCmd = Regex("^(잊어줘|잊어 줘|잊어|까먹어)[\\s:,.]+(.+)$", RegexOption.DOT_MATCHES_ALL)
     private val skillCmd = Regex("^/(\\S+)\\s*(.*)$", RegexOption.DOT_MATCHES_ALL)
-
     private val searchCmd = Regex("^/(검색|웹)\\s+(.+)$", RegexOption.DOT_MATCHES_ALL)
-    /** 나오가 답 끝에 붙이는 기억 표시: [기억+: …] [기억~: 예전 => 새] [기억-: …] */
-    private val memTag = Regex("\\[\\s*기억\\s*([+~\\-])\\s*:\\s*([^\\]]+)\\]")
+    private val browserCmd = Regex("^/(브라우저|웹사이트)\\s+(.+)$", RegexOption.DOT_MATCHES_ALL)
+    /** 나오가 답 끝에 붙이는 기억 표시: [기억+ 폴더: …] [기억~ 폴더: 예전 => 새] [기억- 폴더: …] */
+    private val memTag = Regex("\\[\\s*기억\\s*([+~\\-])\\s*([^:\\]]*?)\\s*:\\s*([^\\]]+)\\]")
+    /** 나오가 스스로 도구를 쓰겠다는 표시: [검색: …] [브라우저: …] */
+    private val toolTag = Regex("^\\s*\\[\\s*(검색|브라우저)\\s*:\\s*([^\\]]+)\\]")
 
-    /** 화면에 보일 글에서 기억 표시를 숨긴다 (쓰는 중인 반쪽 표시도) */
+    /** 화면에 보일 글에서 표시들을 숨긴다 (쓰는 중인 반쪽 표시도) */
     private fun hideTags(s: String): String {
         var t = memTag.replace(s, "")
-        val open = t.lastIndexOf("[기억")
-        if (open >= 0 && t.indexOf(']', open) < 0) t = t.substring(0, open)
-        val half = t.lastIndexOf('[')
-        if (half >= 0 && t.length - half <= 3 && t.indexOf(']', half) < 0) t = t.substring(0, half)
+        t = Regex("\\[\\s*(검색|브라우저)\\s*:[^\\]]*\\]").replace(t, "")
+        val open = t.lastIndexOf('[')
+        if (open >= 0 && t.indexOf(']', open) < 0 && t.length - open < 40) {
+            val tail = t.substring(open)
+            if (tail.length < 4 || tail.startsWith("[기") || tail.startsWith("[검") || tail.startsWith("[브")) t = t.substring(0, open)
+        }
         return t.trimEnd()
     }
 
     private fun onSendOrStop() {
+        if (agentRunning) { agentStop = true; NaoBrain.stop(); toast("멈추는 중이에요"); return }
         if (NaoBrain.busy) { NaoBrain.stop(); return }
-        var t = input.text.toString().trim()
+        val t = input.text.toString().trim()
         val image = pickedImage
         if (t.isEmpty() && image == null) return
         if (pendingRun != null) return  // 이미 기다리는 말이 있음
@@ -934,40 +1007,39 @@ class MainActivity : Activity() {
         if (image == null) {
             rememberCmd.find(t)?.let { m ->
                 val fact = m.groupValues[2].trim()
-                store.memory.add(fact); store.saveMemory()
-                localReply(room, t, "기억했어: $fact\n\n목록 → 기억에서 고치거나 지울 수 있어.")
+                store.addFact("나", fact)
+                localReply(room, t, "기억했어: $fact\n\n목록 → 기억에서 폴더별로 보고 고칠 수 있어.")
                 return
             }
             forgetCmd.find(t)?.let { m ->
                 val key = m.groupValues[2].trim()
-                val hit = store.memory.filter { it.contains(key) }
-                if (hit.isEmpty()) localReply(room, t, "'$key'에 대한 기억은 없어.")
-                else {
-                    store.memory.removeAll(hit); store.saveMemory()
-                    localReply(room, t, "잊었어:\n" + hit.joinToString("\n") { "- $it" })
-                }
+                val done = store.applyMemoryOps(listOf(Triple('-', "", key)))
+                localReply(room, t, if (done.isEmpty()) "'$key'에 대한 기억은 없어." else "잊었어:\n" + done.joinToString("\n") { "- $it" })
                 return
             }
         }
 
-        // 2) /검색 질문 → 이번 말만 웹 검색
-        var useWeb = webOn
+        // 2) 직접 시키는 명령: /검색 질문, /브라우저 할 일
+        var forced: Pair<String, String>? = null
         var question = t
-        searchCmd.find(t)?.let { m -> useWeb = true; question = m.groupValues[2].trim() }
+        searchCmd.find(t)?.let { m -> forced = "검색" to m.groupValues[2].trim(); question = m.groupValues[2].trim() }
+        browserCmd.find(t)?.let { m -> forced = "브라우저" to m.groupValues[2].trim(); question = m.groupValues[2].trim() }
 
         // 3) /스킬이름 으로 시작하면 그 스킬의 지시문을 이번 말에만 붙인다
         var toBrain = question
-        if (!question.startsWith("/검색") && !question.startsWith("/웹")) skillCmd.find(question)?.let { m ->
+        var skillUsed: String? = null
+        if (forced == null) skillCmd.find(question)?.let { m ->
             val name = m.groupValues[1]
             val sk = store.skills.firstOrNull { it.name.replace(" ", "") == name }
             if (sk == null) {
                 localReply(room, t, "'$name' 스킬이 없어. 있는 스킬: " +
                     store.skills.joinToString(", ") { "/" + it.name.replace(" ", "") }.ifEmpty { "없음" } +
-                    "\n웹 검색은 /검색 (질문)")
+                    "\n직접 시키기: /검색 (질문), /브라우저 (할 일)")
                 return
             }
             val req = m.groupValues[2].trim().ifEmpty { "이 스킬대로 도와줘." }
             question = req
+            skillUsed = sk.name
             toBrain = "[이번에 쓸 스킬: ${sk.name}]\n${sk.instructions}\n\n[요청]\n$req"
         }
         if (toBrain.isEmpty()) toBrain = "이 사진에 대해 설명해 줘."
@@ -976,20 +1048,32 @@ class MainActivity : Activity() {
         store.addMessage(room, Store.Msg(true, t, image = image))
         updateStatus()
         val box = newAnswerBox()
+        val proc = Proc(box)
+        proc.add("질문 받음" + if (image != null) " (사진 1장)" else "")
+        val skillsOn = store.skills.filter { it.id in room.skills }.map { it.name }
+        if (store.memoryCount() > 0 || skillsOn.isNotEmpty())
+            proc.add("참고: 기억 ${store.memoryCount()}개" + if (skillsOn.isNotEmpty()) ", 켠 스킬 ${skillsOn.joinToString()}" else "")
+        skillUsed?.let { proc.add("스킬 사용: $it") }
         renderAnswer(box, "", waiting = true)
 
+        val f = forced
         val run = {
-            if (useWeb) webThenAsk(question, toBrain, box, image) else ask(toBrain, box, image)
+            when (f?.first) {
+                "검색" -> { proc.add("직접 시킴: 웹 검색"); webThenAsk(f!!.second, toBrain, box, image) }
+                "브라우저" -> { proc.add("직접 시킴: 브라우저 사용"); browserTask(f!!.second, box) }
+                else -> ask(toBrain, box, image)
+            }
         }
         if (NaoBrain.state != NaoBrain.State.READY) {
             // 두뇌가 아직 깨는 중이면 기다렸다가 실행한다
+            proc.status("두뇌가 깨는 중이라 기다리는 중")
+            proc.add("두뇌 깨는 중… 기다림")
             pendingRun = run
             if (NaoBrain.state == NaoBrain.State.ERROR || NaoBrain.state == NaoBrain.State.EMPTY) startBrain()
             refreshButtons()
             return
         }
-        val history = room.messages.dropLast(1)
-        ensureBrain(history) { run() }
+        ensureBrain(room.messages.dropLast(1)) { run() }
     }
 
     /** 두뇌 없이 앱이 바로 대답하는 경우 (기억 명령 등) */
@@ -1005,72 +1089,51 @@ class MainActivity : Activity() {
     private fun flushPending() {
         val run = pendingRun ?: return
         pendingRun = null
-        val history = store.current.messages.dropLast(1)
-        ensureBrain(history) { run() }
+        // 대화가 새로 열려야 하면 연 다음 실행 (기다리던 말은 빼고 들려줌)
+        ensureBrain(store.current.messages.dropLast(1)) { run() }
     }
 
-    /** 생각 중 점 + 작은 안내 글 (웹 검색 진행 상황) */
-    private fun renderStatusLine(wrap: LinearLayout, msg: String) {
-        val content = wrap.findViewWithTag<LinearLayout>("content")
-        content.removeAllViews()
-        val row = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
-        row.addView(icon(R.drawable.ic_globe, BLUE, 16))
-        row.addView(text(msg, 14f, SUB, fSemi), LinearLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT).apply { leftMargin = dp(6) })
-        content.addView(row)
-        content.addView(thinking())
-    }
+    /** 대화방 대화가 아닌 상태(브라우저 조종 뒤 등)면 대화방 기록으로 다시 연 뒤 실행 */
+    private fun withRoomConversation(then: () -> Unit) = ensureBrain(store.current.messages.dropLast(1), then)
 
-    /** 웹에서 자료를 찾고 읽은 뒤, 그 자료를 붙여서 나오에게 묻는다 */
-    private fun webThenAsk(question: String, toBrain: String, box: LinearLayout, image: String?) {
-        NaoBrain.markBusy(true); refreshButtons()
-        renderStatusLine(box, "웹에서 찾는 중…")
-        Thread {
-            val found = WebSearch.search(question, 6)
-            val top = found.take(3)
-            if (top.isNotEmpty()) {
-                ui.post { renderStatusLine(box, "자료 읽는 중 (0/${top.size})") }
-                WebSearch.readPages(top, 1500) { n -> ui.post { renderStatusLine(box, "자료 읽는 중 ($n/${top.size})") } }
-            }
-            val prompt = if (top.isEmpty())
-                "$toBrain\n\n(앱이 웹 검색을 했지만 자료를 찾지 못했어. 아는 만큼만 답하고, 최신 정보는 확실하지 않다고 말해.)"
-            else buildString {
-                append("[웹에서 찾은 자료]\n")
-                top.forEachIndexed { i, s ->
-                    append("[").append(i + 1).append("] ").append(s.title).append("\n")
-                    append(s.text.ifBlank { s.snippet }).append("\n\n")
-                }
-                append("[질문]\n").append(toBrain).append("\n\n")
-                append("위 자료를 바탕으로 한국어로 답해. 자료에서 가져온 내용 뒤에는 [1]처럼 자료 번호를 붙여. 자료에 없는 내용은 지어내지 말고 모른다고 해. 주소(URL)는 쓰지 마.")
-            }
-            ui.post {
-                NaoBrain.markBusy(false)
-                ask(prompt, box, image, top)
-            }
-        }.start()
-    }
+    // ═════════════════════════ 두뇌에게 묻기 ═════════════════════════
 
-    private fun ask(t: String, box: LinearLayout, image: String? = null, sources: List<WebSearch.Source> = emptyList()) {
+    /**
+     * 나오에게 묻는다. 나오가 첫 줄에 [검색: …] 이나 [브라우저: …] 를 쓰면
+     * 그 자리에서 멈추고 앱이 도구를 쓴 뒤 다시 묻는다 (스스로 판단).
+     * depth: 도구를 쓴 뒤의 두 번째 질문이면 1 (도구를 또 쓰지 않게)
+     */
+    private fun ask(t: String, box: LinearLayout, image: String? = null,
+                    sources: List<WebSearch.Source> = emptyList(), depth: Int = 0) {
         val room = store.current
+        val proc = procOf(box)
         val raw = StringBuilder()
         var lastDraw = 0L
+        var tool: Pair<String, String>? = null
+        val started = System.currentTimeMillis()
         // 사진을 못 보는 상태면 글만 보낸다
         val img = if (image != null && NaoBrain.vision) image else null
+        if (image != null) proc.add(if (img != null) "사진 보는 중" else "사진 기능이 꺼져 있어 글만 보냄")
         val text = if (image != null && img == null) "$t\n\n(사용자가 사진을 보냈지만 지금은 사진을 볼 수 없어. 그렇다고 솔직하게 말해.)" else t
         val sourceText = if (sources.isEmpty()) "" else "\n\n출처\n" +
             sources.mapIndexed { i, s -> "[${i + 1}] ${s.title}\n${s.url}" }.joinToString("\n")
+        proc.status(if (depth == 0) "생각 중" else "자료를 보고 답 쓰는 중")
 
         fun finish(full: String, ok: Boolean) {
             // 기억 표시를 찾아 적용하고, 화면과 기록에서는 숨긴다
-            val ops = memTag.findAll(full).map { it.groupValues[1][0] to it.groupValues[2].trim() }.toList()
+            val ops = memTag.findAll(full).map { Triple(it.groupValues[1][0], it.groupValues[2].trim(), it.groupValues[3].trim()) }.toList()
             val shown = hideTags(TextFilter.clean(full)).trim()
+            val changed = store.applyMemoryOps(ops.take(2))
+            changed.forEach { proc.add(it) }
+            proc.add("답 완성 (${(System.currentTimeMillis() - started) / 100 / 10.0}초)")
+            proc.finish()
             if (shown.isEmpty()) {
                 renderAnswer(box, if (ok) "(대답이 멈췄어)" else "문제가 생겼어. 한 번 더 말해 줘.", done = true)
             } else {
                 val finalText = shown + sourceText
                 renderAnswer(box, finalText, done = true)
-                store.addMessage(room, Store.Msg(false, finalText))
+                store.addMessage(room, Store.Msg(false, finalText, steps = proc.steps.toList()))
             }
-            val changed = store.applyMemoryOps(ops.take(2))
             if (changed.isNotEmpty()) {
                 updateStatus()
                 val content = box.findViewWithTag<LinearLayout>("content")
@@ -1088,43 +1151,353 @@ class MainActivity : Activity() {
             refreshButtons()
         }
 
+        /** 나오가 도구를 쓰겠다고 했을 때: 멈춘 답이 끝나면 도구 실행 */
+        fun runTool(kind: String, arg: String) {
+            if (kind == "검색") {
+                proc.add("스스로 판단: 웹에서 찾아봐야 함 → '$arg'")
+                webThenAsk(arg, t, box, image)
+            } else {
+                proc.add("스스로 판단: 웹사이트에서 직접 해야 함 → '$arg'")
+                browserTask(arg, box)
+            }
+        }
+
         NaoBrain.send(
             text, img,
             onChunk = { piece ->
                 raw.append(piece)
+                // 첫 부분에 도구 표시가 나오면 바로 멈추고 도구를 쓴다
+                if (depth == 0 && tool == null && raw.length < 160) {
+                    toolTag.find(raw)?.let { m ->
+                        tool = m.groupValues[1] to m.groupValues[2].trim()
+                        ui.post { NaoBrain.stop() }
+                        return@send
+                    }
+                }
+                if (tool != null) return@send
                 val now = System.currentTimeMillis()
                 if (now - lastDraw > 120) {  // 너무 자주 다시 그리지 않게
                     lastDraw = now
                     val shown = hideTags(TextFilter.clean(raw.toString())).trimStart()
-                    ui.post { renderAnswer(box, shown); scrollToBottom() }
+                    if (shown.isNotEmpty()) ui.post {
+                        if (proc.status != "답 쓰는 중") proc.status("답 쓰는 중")
+                        renderAnswer(box, shown); scrollToBottom()
+                    }
                 }
             },
-            whenDone = { val full = raw.toString(); ui.post { finish(full, true) } },
+            whenDone = {
+                val full = raw.toString()
+                ui.post { tool?.let { (k, a) -> runTool(k, a) } ?: finish(full, true) }
+            },
             whenError = { msg ->
                 val full = raw.toString()
                 ui.post {
-                    if (full.isBlank()) {
-                        renderAnswer(box, "문제가 생겨서 대화를 다시 정리할게. 한 번 더 말해 줘.\n($msg)", done = true)
-                        // 대화가 너무 길어진 경우 등: 최근 대화만 들고 다시 연다
-                        val p = promptFor(room)
-                        NaoBrain.reset(p, NaoBrain.trim(room.messages, 8), keyFor(room, p)) { ui.post { refreshButtons() } }
-                        refreshButtons()
-                    } else finish(full, false)
+                    val tl = tool
+                    when {
+                        tl != null -> runTool(tl.first, tl.second)
+                        full.isBlank() -> {
+                            proc.add("오류: $msg"); proc.finish()
+                            renderAnswer(box, "문제가 생겨서 대화를 다시 정리할게. 한 번 더 말해 줘.\n($msg)", done = true)
+                            // 대화가 너무 길어진 경우 등: 최근 대화만 들고 다시 연다
+                            val p = promptFor(room)
+                            NaoBrain.reset(p, NaoBrain.trim(room.messages, 8), keyFor(room, p)) { ui.post { refreshButtons() } }
+                            refreshButtons()
+                        }
+                        else -> finish(full, false)
+                    }
                 }
             },
         )
         refreshButtons()
     }
 
-    // ═════════════════════════ 사진, 웹 검색 버튼 ═════════════════════════
+    // ═════════════════════════ 웹 검색 ═════════════════════════
 
-    private fun toggleWeb() {
-        webOn = !webOn
-        globeBtn.setImageDrawable(getDrawable(R.drawable.ic_globe)!!.mutate().apply { setTint(if (webOn) BLUE else TEXT) })
-        globeBtn.background = if (webOn) GradientDrawable().apply { shape = GradientDrawable.OVAL; setColor(BLUE_SOFT) } else null
-        input.hint = if (webOn) "웹에서 찾아서 답하기" else "나오에게 물어보기"
-        toast(if (webOn) "웹 검색 켬: 웹에서 자료를 찾아서 답해요" else "웹 검색 끔")
+    /** 웹에서 자료를 찾고 읽은 뒤, 그 자료를 붙여서 나오에게 다시 묻는다 */
+    private fun webThenAsk(query: String, toBrain: String, box: LinearLayout, image: String?) {
+        val proc = procOf(box)
+        NaoBrain.markBusy(true); refreshButtons()
+        proc.status("웹에서 찾는 중")
+        proc.add("웹 검색: '$query'")
+        Thread {
+            val found = WebSearch.search(query, 6)
+            val top = found.take(3)
+            proc.add(if (found.isEmpty()) "검색 결과 없음" else "결과 ${found.size}개 찾음, 위 ${top.size}개 읽기")
+            if (top.isNotEmpty()) {
+                proc.status("자료 읽는 중")
+                WebSearch.readPages(top, 1500) { n -> proc.add("읽음 [$n] ${top[n - 1].title}") }
+            }
+            val prompt = if (top.isEmpty())
+                "$toBrain\n\n(앱이 웹 검색을 했지만 자료를 찾지 못했어. 이번엔 도구 표시를 쓰지 말고, 아는 만큼만 답하고 최신 정보는 확실하지 않다고 말해.)"
+            else buildString {
+                append("[웹에서 찾은 자료]\n")
+                top.forEachIndexed { i, s ->
+                    append("[").append(i + 1).append("] ").append(s.title).append("\n")
+                    append(s.text.ifBlank { s.snippet }).append("\n\n")
+                }
+                append("[질문]\n").append(toBrain).append("\n\n")
+                append("위 자료를 바탕으로 한국어로 답해. 자료에서 가져온 내용 뒤에는 [1]처럼 자료 번호를 붙여. ")
+                append("자료에 없는 내용은 지어내지 말고 모른다고 해. 주소(URL)는 쓰지 마. 이번엔 [검색]이나 [브라우저] 표시를 쓰지 마.")
+            }
+            ui.post {
+                NaoBrain.markBusy(false)
+                withRoomConversation { ask(prompt, box, image, top, depth = 1) }
+            }
+        }.start()
     }
+
+    // ═════════════════════════ 브라우저 (나오가 직접 조작) ═════════════════════════
+
+    private val AGENT_MAX_STEPS = 12
+    private val riskyWords = Regex("결제|구매|주문하기|송금|이체|삭제|탈퇴|로그인|회원가입|가입하기|비밀번호|pay|buy|checkout|delete|sign ?in|log ?in", RegexOption.IGNORE_CASE)
+
+    private val AGENT_PROMPT = """너는 나오의 브라우저 조종 담당이다. 목표를 이루려고 앱 안 브라우저를 한 번에 한 동작씩 움직인다.
+반드시 아래 형식 중 딱 한 줄만 쓴다. 다른 말은 쓰지 않는다.
+열기: 주소
+누르기: 번호
+입력: 번호 | 넣을 글
+엔터: 번호
+스크롤
+뒤로
+끝: 사용자에게 알려줄 결과 (한국어 반말, 2~5문장, 찾은 내용을 구체적으로)
+규칙:
+- 검색이 필요하면 열기: https://html.duckduckgo.com/html/?q=검색어 처럼 연다. 네이버가 필요하면 열기: https://m.search.naver.com/search.naver?query=검색어
+- 번호는 '누를 수 있는 것' 목록의 번호만 쓴다.
+- 결제, 구매, 송금, 로그인, 회원가입, 삭제는 하지 않는다. 그런 단계가 오면 끝: 으로 사용자가 직접 하라고 알린다.
+- 같은 동작을 반복하지 않는다. 목표를 이뤘거나 더 할 게 없으면 바로 끝: 을 쓴다."""
+
+    private val readPageJs = """(function(){
+var out=[];var n=0;
+document.querySelectorAll('[data-nao-id]').forEach(function(e){e.removeAttribute('data-nao-id')});
+var els=document.querySelectorAll('a[href],button,input,textarea,select,[role=button],[onclick]');
+for(var i=0;i<els.length&&out.length<40;i++){var e=els[i];
+ var r=e.getBoundingClientRect(); if(r.width<2||r.height<2) continue;
+ var st=getComputedStyle(e); if(st.visibility=='hidden'||st.display=='none') continue;
+ var type=(e.type||'').toLowerCase(); if(type=='hidden'||type=='password') continue;
+ var label=(e.innerText||e.value||e.placeholder||e.getAttribute('aria-label')||e.title||'').trim().replace(/\s+/g,' ').slice(0,60);
+ if(!label&&e.tagName=='A'){var im=e.querySelector('img'); if(im) label=(im.alt||'').trim();}
+ var isIn=(e.tagName=='INPUT'||e.tagName=='TEXTAREA');
+ if(!label&&!isIn) continue;
+ n++; e.setAttribute('data-nao-id',n);
+ var k=e.tagName=='A'?'링크':isIn?'입력칸':e.tagName=='SELECT'?'선택':'버튼';
+ out.push({id:n,k:k,t:label||(e.name||'')});
+}
+var txt=(document.body?document.body.innerText:'').replace(/[ \t]+/g,' ').replace(/\n\s*\n+/g,'\n').slice(0,1500);
+return JSON.stringify({title:document.title||'',url:location.href,items:out,text:txt});
+})()"""
+
+    private fun buildBrowserPanel() {
+        browserPanel = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            background = rounded(BG, 20, LINE)
+            elevation = dp(12).toFloat()
+            clipToOutline = true
+            visibility = View.GONE
+        }
+        val head = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL
+            setPadding(dp(14), dp(10), dp(8), dp(10))
+            setBackgroundColor(SURFACE)
+        }
+        head.addView(icon(R.drawable.ic_globe, BLUE, 18))
+        browserTitle = text("나오의 브라우저", 13f, TEXT, fSemi).apply { maxLines = 1; ellipsize = TextUtils.TruncateAt.END }
+        head.addView(browserTitle, LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f).apply { leftMargin = dp(8) })
+        head.addView(text("닫기", 13f, BLUE, fSemi).apply {
+            setPadding(dp(10), dp(4), dp(10), dp(4))
+            pressable { if (agentRunning) { agentStop = true; toast("멈추는 중이에요") } else browserPanel.visibility = View.GONE }
+        })
+        browserPanel.addView(head)
+        val h = (resources.displayMetrics.heightPixels * 0.42).toInt()
+        body.addView(browserPanel, FrameLayout.LayoutParams(MATCH_PARENT, h, Gravity.TOP).apply {
+            setMargins(dp(12), dp(4), dp(12), 0)
+        })
+    }
+
+    private fun ensureWebView(): android.webkit.WebView {
+        webView?.let { return it }
+        val wv = android.webkit.WebView(this).apply {
+            settings.javaScriptEnabled = true
+            settings.domStorageEnabled = true
+            settings.loadWithOverviewMode = true
+            settings.useWideViewPort = true
+            webViewClient = object : android.webkit.WebViewClient() {
+                override fun shouldOverrideUrlLoading(v: android.webkit.WebView, r: android.webkit.WebResourceRequest): Boolean {
+                    val s = r.url.scheme ?: ""
+                    return !(s == "http" || s == "https")  // 앱 열기 같은 다른 주소는 막는다
+                }
+                override fun onPageStarted(v: android.webkit.WebView?, url: String?, f: android.graphics.Bitmap?) { pageLoading = true }
+                override fun onPageFinished(v: android.webkit.WebView?, url: String?) { pageLoading = false }
+            }
+        }
+        browserPanel.addView(wv, LinearLayout.LayoutParams(MATCH_PARENT, 0, 1f))
+        webView = wv
+        return wv
+    }
+
+    /** 브라우저 일: 나오에게 페이지를 보여주고, 나오가 고른 동작을 하나씩 실행한다 */
+    private fun browserTask(goal: String, box: LinearLayout) {
+        val proc = procOf(box)
+        agentRunning = true; agentStop = false
+        refreshButtons()
+        hideKeyboard()
+        browserPanel.visibility = View.VISIBLE
+        ensureWebView().loadUrl("about:blank")
+        browserTitle.text = "나오가 브라우저 쓰는 중 · 0/$AGENT_MAX_STEPS"
+        proc.status("브라우저 사용 중")
+        proc.add("브라우저 목표: $goal")
+        agentStep(goal, 1, mutableListOf(), box, 0)
+    }
+
+    private fun readPage(cb: (org.json.JSONObject?) -> Unit) {
+        val wv = webView ?: return cb(null)
+        wv.evaluateJavascript(readPageJs) { res ->
+            val o = try {
+                val s = org.json.JSONTokener(res).nextValue() as? String
+                if (s != null) org.json.JSONObject(s) else null
+            } catch (_: Throwable) { null }
+            cb(o)
+        }
+    }
+
+    /** 동작 뒤 페이지가 다 열릴 때까지 기다린다 (최대 8초) */
+    private fun waitLoad(then: () -> Unit) {
+        val start = System.currentTimeMillis()
+        val r = object : Runnable {
+            override fun run() {
+                val waited = System.currentTimeMillis() - start
+                if ((!pageLoading && waited > 900) || waited > 8000) ui.postDelayed(then, 400)
+                else ui.postDelayed(this, 250)
+            }
+        }
+        ui.postDelayed(r, 300)
+    }
+
+    private fun agentStep(goal: String, n: Int, done: MutableList<String>, box: LinearLayout, fails: Int) {
+        val proc = procOf(box)
+        if (agentStop) return agentFinish(box, "중간에 멈췄어. 지금까지 한 일은 '과정 보기'에서 볼 수 있어.", done)
+        if (n > AGENT_MAX_STEPS) return agentFinish(box, "${AGENT_MAX_STEPS}단계 안에 끝내지 못했어. 지금 브라우저 화면을 직접 확인해 줘.", done)
+        browserTitle.text = "나오가 브라우저 쓰는 중 · $n/$AGENT_MAX_STEPS"
+        readPage { page ->
+            val sb = StringBuilder()
+            sb.append("목표: ").append(goal).append("\n\n")
+            sb.append("지금까지 한 일:\n").append(if (done.isEmpty()) "(아직 없음)\n" else done.mapIndexed { i, s -> "${i + 1}. $s" }.joinToString("\n") + "\n")
+            sb.append("\n[지금 페이지]\n")
+            val url = page?.optString("url") ?: ""
+            if (page == null || url.isEmpty() || url == "about:blank") sb.append("(빈 페이지. 먼저 열기: 로 시작해)\n")
+            else {
+                sb.append("제목: ").append(page.optString("title")).append("\n주소: ").append(url).append("\n누를 수 있는 것:\n")
+                val items = page.optJSONArray("items")
+                if (items != null) for (i in 0 until items.length()) {
+                    val it = items.getJSONObject(i)
+                    sb.append("[").append(it.getInt("id")).append("] ").append(it.getString("k")).append(" '").append(it.getString("t")).append("'\n")
+                }
+                sb.append("\n페이지 글(일부):\n").append(page.optString("text").take(1200)).append("\n")
+            }
+            sb.append("\n다음 동작 한 줄:")
+            proc.status("다음 동작 고르는 중 ($n/$AGENT_MAX_STEPS)")
+            NaoBrain.oneShot(AGENT_PROMPT, sb.toString()) { out ->
+                ui.post { agentAct(goal, n, done, box, fails, out ?: "", page) }
+            }
+        }
+    }
+
+    private fun agentAct(goal: String, n: Int, done: MutableList<String>, box: LinearLayout, fails: Int,
+                         out: String, page: org.json.JSONObject?) {
+        val proc = procOf(box)
+        if (agentStop) return agentFinish(box, "중간에 멈췄어.", done)
+        val line = TextFilter.clean(out).lines().map { it.trim().trim('`', '*', '-', ' ') }.firstOrNull { it.isNotEmpty() } ?: ""
+        val wv = webView ?: return agentFinish(box, "브라우저를 열 수 없어.", done)
+        fun label(id: String): String {
+            val items = page?.optJSONArray("items") ?: return ""
+            for (i in 0 until items.length()) { val o = items.getJSONObject(i); if (o.getInt("id").toString() == id) return o.getString("t") }
+            return ""
+        }
+        fun next(desc: String) {
+            done.add(desc); proc.add("$n단계: $desc")
+            waitLoad { agentStep(goal, n + 1, done, box, 0) }
+        }
+        fun bad(why: String) {
+            proc.add("$n단계: 이해 못 한 동작 ($why)")
+            if (fails >= 1) agentFinish(box, "브라우저를 다루다가 막혔어. 지금 화면을 직접 확인해 줘.", done)
+            else agentStep(goal, n + 1, done, box, fails + 1)
+        }
+        val head = line.substringBefore(':').trim()
+        val arg = line.substringAfter(':', "").trim()
+        when {
+            head.startsWith("끝") -> agentFinish(box, arg.ifEmpty { "다 했어." }, done, finished = true)
+            head.startsWith("열기") -> {
+                var u = arg.trim()
+                if (u.isEmpty()) return bad("주소 없음")
+                if (!u.startsWith("http")) u = "https://$u"
+                wv.loadUrl(u); next("열기 $u")
+            }
+            head.startsWith("누르기") -> {
+                val id = Regex("\\d+").find(arg)?.value ?: return bad("번호 없음")
+                val lb = label(id)
+                val doClick = {
+                    wv.evaluateJavascript("(function(){var e=document.querySelector('[data-nao-id=\"$id\"]');if(!e)return 'no';e.scrollIntoView({block:'center'});if(e.tagName=='A')e.target='_self';e.click();return 'ok';})()") { r ->
+                        if (r?.contains("no") == true) bad("[$id]을 못 찾음") else next("누르기 [$id] $lb")
+                    }
+                }
+                // 위험한 버튼이면 사용자에게 먼저 묻는다
+                if (riskyWords.containsMatchIn(lb)) {
+                    proc.add("$n단계: '$lb'는 위험할 수 있어서 사용자에게 물어봄")
+                    var decided = false
+                    sheet("나오가 이걸 누르려고 해요") { b, d ->
+                        b.addView(text("'$lb'\n\n결제, 로그인, 삭제 같은 일일 수 있어요. 누를까요?", 15f, SUB, line = 1.4f))
+                        b.addView(buttonsRow(
+                            pill("그만하기", false) { decided = true; d.dismiss(); agentFinish(box, "'$lb' 단계는 너가 직접 해 줘. 지금 브라우저 화면을 확인해 줘.", done) },
+                            pill("누르기", true) { decided = true; d.dismiss(); doClick() },
+                        ), LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { topMargin = dp(20) })
+                        d.setOnDismissListener { if (!decided) agentFinish(box, "'$lb' 단계는 너가 직접 해 줘.", done) }
+                    }
+                } else doClick()
+            }
+            head.startsWith("입력") -> {
+                val id = Regex("^\\s*(\\d+)").find(arg)?.groupValues?.get(1) ?: return bad("번호 없음")
+                val value = arg.substringAfter('|', arg.substringAfter(id)).trim()
+                val js = "(function(){var e=document.querySelector('[data-nao-id=\"$id\"]');if(!e)return 'no';e.focus();" +
+                    "var d=Object.getOwnPropertyDescriptor(Object.getPrototypeOf(e),'value');var v=${org.json.JSONObject.quote(value)};" +
+                    "if(d&&d.set)d.set.call(e,v);else e.value=v;e.dispatchEvent(new Event('input',{bubbles:true}));e.dispatchEvent(new Event('change',{bubbles:true}));return 'ok';})()"
+                wv.evaluateJavascript(js) { r -> if (r?.contains("no") == true) bad("[$id]을 못 찾음") else next("입력 [$id] '$value'") }
+            }
+            head.startsWith("엔터") -> {
+                val id = Regex("\\d+").find(arg)?.value ?: return bad("번호 없음")
+                val js = "(function(){var e=document.querySelector('[data-nao-id=\"$id\"]');if(!e)return 'no';var f=e.form;" +
+                    "if(f){if(f.requestSubmit)f.requestSubmit();else f.submit();}else{e.dispatchEvent(new KeyboardEvent('keydown',{key:'Enter',keyCode:13,bubbles:true}));}return 'ok';})()"
+                wv.evaluateJavascript(js) { r -> if (r?.contains("no") == true) bad("[$id]을 못 찾음") else next("엔터 [$id]") }
+            }
+            head.startsWith("스크롤") -> { wv.evaluateJavascript("window.scrollBy(0, window.innerHeight*0.8)", null); next("스크롤") }
+            head.startsWith("뒤로") -> { if (wv.canGoBack()) wv.goBack(); next("뒤로") }
+            else -> bad(line.take(40))
+        }
+    }
+
+    private fun agentFinish(box: LinearLayout, result: String, done: List<String>, finished: Boolean = false) {
+        val proc = procOf(box)
+        agentRunning = false; agentStop = false
+        val url = webView?.url?.takeIf { it.startsWith("http") }
+        proc.add(if (finished) "브라우저 일 끝 (${done.size}단계)" else "브라우저 일 중단 (${done.size}단계)")
+        proc.finish()
+        browserTitle.text = "나오의 브라우저 · 끝"
+        val finalText = result + (if (url != null) "\n\n마지막으로 본 페이지\n$url" else "")
+        renderAnswer(box, finalText, done = true)
+        store.addMessage(store.current, Store.Msg(false, finalText, steps = proc.steps.toList()))
+        // 다시 볼 수 있게 답 아래에 '브라우저 보기'
+        box.findViewWithTag<LinearLayout>("content").addView(LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL
+            background = rounded(SURFACE, 12)
+            setPadding(dp(12), dp(8), dp(12), dp(8))
+            addView(icon(R.drawable.ic_globe, BLUE, 16))
+            addView(text("브라우저 보기", 13f, BLUE, fSemi), LinearLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT).apply { leftMargin = dp(6) })
+            pressable { browserPanel.visibility = if (browserPanel.visibility == View.VISIBLE) View.GONE else View.VISIBLE }
+        }, LinearLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT).apply { topMargin = dp(6) })
+        ui.postDelayed({ if (!agentRunning) browserPanel.visibility = View.GONE }, 2500)
+        scrollToBottom()
+        refreshButtons()
+    }
+
+    // ═════════════════════════ 사진 ═════════════════════════
 
     private fun pickImage() {
         val i = if (Build.VERSION.SDK_INT >= 33) Intent(android.provider.MediaStore.ACTION_PICK_IMAGES)
@@ -1277,13 +1650,13 @@ class MainActivity : Activity() {
         hideKeyboard()
         sheet(room.title) { box, d ->
             val on = room.skills.count { id -> store.skills.any { it.id == id } }
-            box.addRow(sheetRow("이 대화에서 쓸 스킬", if (on > 0) "${on}개 켜짐" else "꺼짐", R.drawable.ic_skill) { d.dismiss(); pickRoomSkills(room) })
-            box.addRow(sheetRow("이름 바꾸기", iconRes = R.drawable.ic_new_chat) { d.dismiss(); renameRoom(room) })
-            box.addRow(sheetRow("공유하기", "카톡, 메모 등으로 보내기", R.drawable.ic_export) { d.dismiss(); shareText(store.exportRoom(room), room.title) })
-            box.addRow(sheetRow("파일로 저장", ".md 파일로 저장 위치 고르기", R.drawable.ic_copy) {
+            box.addView(sheetRow("이 대화에서 쓸 스킬", if (on > 0) "${on}개 켜짐" else "꺼짐", R.drawable.ic_skill) { d.dismiss(); pickRoomSkills(room) })
+            box.addView(sheetRow("이름 바꾸기", iconRes = R.drawable.ic_new_chat) { d.dismiss(); renameRoom(room) })
+            box.addView(sheetRow("공유하기", "카톡, 메모 등으로 보내기", R.drawable.ic_export) { d.dismiss(); shareText(store.exportRoom(room), room.title) })
+            box.addView(sheetRow("파일로 저장", ".md 파일로 저장 위치 고르기", R.drawable.ic_copy) {
                 d.dismiss(); exportTarget = room; saveFile("나오-${safeName(room.title)}.md", REQ_SAVE_ROOM)
             })
-            box.addRow(sheetRow("이 대화 지우기", danger = true, iconRes = R.drawable.ic_stop) { d.dismiss(); confirmDelete(room) })
+            box.addView(sheetRow("이 대화 지우기", danger = true, iconRes = R.drawable.ic_stop) { d.dismiss(); confirmDelete(room) })
         }
     }
 
@@ -1303,7 +1676,7 @@ class MainActivity : Activity() {
                 }
                 row.addView(mark)
                 if (checked[i]) row.background = rounded(BLUE_SOFT, 14)
-                box.addRow(row)
+                box.addView(row)
             }
             box.addView(pill("저장", true) {
                 room.skills.clear()
@@ -1378,30 +1751,73 @@ class MainActivity : Activity() {
 
     // ═════════════════════════ 기억 관리 ═════════════════════════
 
+    private val folderInfo = linkedMapOf(
+        "나" to "나에 대한 것 (학교, 하는 일, 계획)",
+        "취향" to "좋아하는 것, 습관",
+        "나오에게" to "나오가 이렇게 해 줬으면 하는 것",
+        "사람" to "주변 사람마다 따로",
+        "하는 일" to "프로젝트나 맡은 일마다 따로",
+        "기타" to "분류하기 애매한 것",
+    )
+
+    /** 기억 첫 화면: 폴더 목록 (클로드처럼 나눠서 저장) */
     private fun memoryManager() {
         sheet("기억") { box, d ->
-            box.addView(text("나오가 모든 대화에서 알고 있는 것들이에요.\n채팅에 \"기억해 …\"라고 써도 추가돼요.", 14f, SUB, line = 1.4f))
-            if (store.memory.isEmpty()) box.addRow(text("아직 기억이 없어요.", 15f, SUB).apply { setPadding(0, dp(12), 0, dp(4)) })
-            store.memory.forEachIndexed { i, m -> box.addRow(sheetRow(m) { d.dismiss(); editMemory(i) }) }
-            box.addView(pill("기억 추가", true) { d.dismiss(); editMemory(-1) },
-                LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { topMargin = dp(18) })
+            box.addView(text("나오가 모든 대화에서 알고 있는 것들이에요. 대화하면서 나오가 스스로 폴더에 나눠 저장해요.", 14f, SUB, line = 1.4f))
+            folderInfo.forEach { (folder, desc) ->
+                val paths = store.memory.keys.filter { it == folder || it.startsWith("$folder/") }
+                val count = paths.sumOf { store.memory[it]?.size ?: 0 }
+                val sub = if (folder == "사람" || folder == "하는 일") {
+                    val names = paths.map { it.substringAfter('/') }
+                    if (names.isEmpty()) desc else names.joinToString(", ")
+                } else desc
+                box.addView(sheetRow("$folder  ·  $count", sub, R.drawable.ic_memory) { d.dismiss(); folderSheet(folder) })
+            }
         }
     }
 
-    private fun editMemory(index: Int) {
+    /** 폴더 하나: 사람/하는 일은 이름별로 묶어서, 나머지는 사실 목록 */
+    private fun folderSheet(folder: String) {
+        val hasSub = folder == "사람" || folder == "하는 일"
+        sheet(folder) { box, d ->
+            box.addView(text(folderInfo[folder] ?: "", 14f, SUB))
+            val paths = store.memory.keys.filter { it == folder || it.startsWith("$folder/") }.sorted()
+            if (paths.isEmpty()) box.addView(text("아직 비어 있어요.", 15f, SUB).apply { setPadding(0, dp(12), 0, dp(4)) })
+            paths.forEach { p ->
+                val list = store.memory[p] ?: return@forEach
+                if (hasSub) box.addView(text(p.substringAfter('/'), 14f, TEXT, fBold),
+                    LinearLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT).apply { topMargin = dp(14) })
+                list.forEachIndexed { i, f -> box.addView(sheetRow(f) { d.dismiss(); editMemory(p, i) }) }
+            }
+            box.addView(buttonsRow(
+                pill("뒤로", false) { d.dismiss(); memoryManager() },
+                pill("추가", true) { d.dismiss(); editMemory(if (hasSub) "$folder/" else folder, -1) },
+            ), LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { topMargin = dp(18) })
+        }
+    }
+
+    private fun editMemory(path: String, index: Int) {
+        val folder = path.substringBefore('/')
+        val hasSub = folder == "사람" || folder == "하는 일"
+        val list = store.memory[path]
         sheet(if (index >= 0) "기억 고치기" else "기억 추가") { box, d ->
-            val e = field(if (index >= 0) store.memory[index] else "", "예: 나는 무인항공기학과 1학년이야", 2)
-            box.addView(e)
+            val nameField = if (hasSub) field(path.substringAfter('/', ""),
+                if (folder == "사람") "누구 (예: 여자친구)" else "어떤 일 (예: 터보팬 선풍기)") else null
+            if (nameField != null) box.addView(nameField)
+            val e = field(if (index >= 0 && list != null) list[index] else "", "예: 무인항공기학과 1학년", 2)
+            box.addView(e, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { topMargin = dp(10) })
             val save = pill("저장", true) {
                 val t = e.text.toString().trim()
+                val target = if (nameField != null) "$folder/" + nameField.text.toString().trim().ifEmpty { "기타" } else folder
                 if (t.isNotEmpty()) {
-                    if (index >= 0) store.memory[index] = t else store.memory.add(t)
+                    if (index >= 0 && list != null) list.removeAt(index)
+                    store.memory.getOrPut(target) { mutableListOf() }.add(t)
                     store.saveMemory(); updateStatus()
                 }
-                d.dismiss(); memoryManager()
+                d.dismiss(); folderSheet(folder)
             }
-            val row = if (index >= 0) buttonsRow(
-                pill("지우기", false) { store.memory.removeAt(index); store.saveMemory(); updateStatus(); d.dismiss(); memoryManager() }
+            val row = if (index >= 0 && list != null) buttonsRow(
+                pill("지우기", false) { list.removeAt(index); store.saveMemory(); updateStatus(); d.dismiss(); folderSheet(folder) }
                     .apply { setTextColor(RED) },
                 save,
             ) else buttonsRow(save)
@@ -1414,9 +1830,9 @@ class MainActivity : Activity() {
     private fun skillManager() {
         sheet("스킬") { box, d ->
             box.addView(text("정해 둔 방식대로 나오가 일하게 해요.\n채팅에 /이름 으로 한 번 쓰거나, 대화방 메뉴에서 계속 켜 둘 수 있어요.", 14f, SUB, line = 1.4f))
-            if (store.skills.isEmpty()) box.addRow(text("아직 스킬이 없어요.", 15f, SUB).apply { setPadding(0, dp(12), 0, dp(4)) })
+            if (store.skills.isEmpty()) box.addView(text("아직 스킬이 없어요.", 15f, SUB).apply { setPadding(0, dp(12), 0, dp(4)) })
             store.skills.forEachIndexed { i, s ->
-                box.addRow(sheetRow("/" + s.name.replace(" ", ""), s.whenToUse.ifEmpty { null }, R.drawable.ic_skill) { d.dismiss(); editSkill(i) })
+                box.addView(sheetRow("/" + s.name.replace(" ", ""), s.whenToUse.ifEmpty { null }, R.drawable.ic_skill) { d.dismiss(); editSkill(i) })
             }
             box.addView(pill("스킬 만들기", true) { d.dismiss(); editSkill(-1) },
                 LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { topMargin = dp(18) })
@@ -1561,7 +1977,7 @@ class MainActivity : Activity() {
             if (count != null) addView(text(count, 13f, SUB))
             pressable(onClick)
         }
-        foot.addView(footRow(R.drawable.ic_memory, "기억", store.memory.size.toString()) { memoryManager() })
+        foot.addView(footRow(R.drawable.ic_memory, "기억", store.memoryCount().toString()) { memoryManager() })
         foot.addView(footRow(R.drawable.ic_skill, "스킬", store.skills.size.toString()) { skillManager() })
         foot.addView(footRow(R.drawable.ic_export, "모든 대화 파일로 저장", null) { saveFile("나오-전체대화.md", REQ_SAVE_ALL) })
         foot.addView(text("대화를 길게 누르면 이름 바꾸기, 내보내기, 지우기", 11f, SUB).apply { setPadding(dp(12), dp(6), dp(12), 0) })

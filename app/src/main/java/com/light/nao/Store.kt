@@ -14,7 +14,8 @@ import java.util.UUID
  */
 class Store(context: Context) {
 
-    data class Msg(val fromUser: Boolean, val text: String, val time: Long = System.currentTimeMillis(), val image: String? = null)
+    data class Msg(val fromUser: Boolean, val text: String, val time: Long = System.currentTimeMillis(), val image: String? = null,
+                   val steps: List<String> = emptyList())
 
     class Room(
         val id: String,
@@ -34,7 +35,8 @@ class Store(context: Context) {
     private val skillsFile = File(base, "skills.json")
 
     val rooms: MutableList<Room> = loadRooms()
-    val memory: MutableList<String> = loadMemory()
+    /** 기억: 폴더 경로 → 사실 목록. 예) "나", "취향", "나오에게", "사람/여자친구", "하는 일/나오 앱" */
+    val memory: LinkedHashMap<String, MutableList<String>> = loadMemory()
     val skills: MutableList<Skill> = loadSkills()
     var currentId: String = loadCurrent()
         set(v) { field = v; writeSafe(stateFile, JSONObject().put("current", v).toString()) }
@@ -77,7 +79,10 @@ class Store(context: Context) {
             .put("created", r.created).put("updated", r.updated)
             .put("skills", JSONArray(r.skills.toList()))
             .put("messages", JSONArray().apply {
-                r.messages.forEach { m -> put(JSONObject().put("u", m.fromUser).put("t", m.text).put("time", m.time).apply { if (m.image != null) put("img", m.image) }) }
+                r.messages.forEach { m -> put(JSONObject().put("u", m.fromUser).put("t", m.text).put("time", m.time).apply {
+                    if (m.image != null) put("img", m.image)
+                    if (m.steps.isNotEmpty()) put("steps", JSONArray(m.steps))
+                }) }
             })
         writeSafe(File(roomDir, "${r.id}.json"), o.toString())
     }
@@ -102,7 +107,8 @@ class Store(context: Context) {
                     MutableList(sk.length()) { sk.getString(it) }.toMutableSet(),
                     MutableList(msgs.length()) { i ->
                         val m = msgs.getJSONObject(i)
-                        Msg(m.getBoolean("u"), m.getString("t"), m.optLong("time", 0L), if (m.has("img")) m.getString("img") else null)
+                        Msg(m.getBoolean("u"), m.getString("t"), m.optLong("time", 0L), if (m.has("img")) m.getString("img") else null,
+                            m.optJSONArray("steps")?.let { a -> List(a.length()) { a.getString(it) } } ?: emptyList())
                     },
                 ))
             } catch (_: Throwable) {}
@@ -134,27 +140,60 @@ class Store(context: Context) {
 
     // ───────── 기억 ─────────
 
-    /** 나오가 대화 중에 스스로 바꾸는 기억. 바뀐 내용을 사람이 읽을 글로 돌려준다. */
-    fun applyMemoryOps(ops: List<Pair<Char, String>>): List<String> {
-        val done = mutableListOf<String>()
-        fun similar(a: String, b: String): Boolean {
-            val x = a.replace(" ", ""); val y = b.replace(" ", "")
-            return x.contains(y) || y.contains(x)
+    val folders = listOf("나", "취향", "나오에게", "사람", "하는 일", "기타")
+
+    fun memoryCount() = memory.values.sumOf { it.size }
+
+    /** 폴더 이름을 정리한다 (작은 모델이 조금 다르게 써도 맞는 폴더로) */
+    fun normPath(raw: String): String {
+        val p = raw.trim().trim('/').replace(Regex("\\s*/\\s*"), "/")
+        if (p.isEmpty()) return "나"
+        val top = p.substringBefore('/').trim()
+        val rest = if (p.contains('/')) p.substringAfter('/').trim() else ""
+        val t = when (top) {
+            "나", "사용자", "프로필", "내 정보", "나에 대해" -> "나"
+            "취향", "좋아하는 것", "관심사", "습관" -> "취향"
+            "나오에게", "부탁", "선호", "설정" -> "나오에게"
+            "사람", "사람들", "친구", "가족" -> "사람"
+            "하는 일", "일", "프로젝트", "할 일", "공부" -> "하는 일"
+            else -> "기타"
         }
-        ops.forEach { (op, body) ->
+        return if ((t == "사람" || t == "하는 일") && rest.isNotEmpty()) "$t/$rest"
+        else if (t == "사람" || t == "하는 일") "$t/기타" else t
+    }
+
+    fun addFact(path: String, fact: String): Boolean {
+        val f = fact.trim(); if (f.isEmpty()) return false
+        if (memory.values.flatten().any { similar(it, f) }) return false
+        memory.getOrPut(normPath(path)) { mutableListOf() }.add(f)
+        saveMemory(); return true
+    }
+
+    private fun similar(a: String, b: String): Boolean {
+        val x = a.replace(" ", ""); val y = b.replace(" ", "")
+        return x.isNotEmpty() && y.isNotEmpty() && (x.contains(y) || y.contains(x))
+    }
+
+    /** 나오가 대화 중에 스스로 바꾸는 기억. (종류, 폴더, 내용) 목록을 받아 적용하고, 바뀐 내용을 글로 돌려준다. */
+    fun applyMemoryOps(ops: List<Triple<Char, String, String>>): List<String> {
+        val done = mutableListOf<String>()
+        ops.forEach { (op, path, body) ->
+            val folder = normPath(path)
             when (op) {
-                '+' -> if (body.isNotBlank() && memory.none { similar(it, body) }) { memory.add(body); done.add("기억함: $body") }
+                '+' -> if (addFact(folder, body)) done.add("기억함 ($folder): $body")
                 '~' -> {
                     val parts = body.split("=>").map { it.trim() }
                     if (parts.size == 2 && parts[1].isNotBlank()) {
-                        val i = memory.indexOfFirst { similar(it, parts[0]) }
-                        if (i >= 0) { memory[i] = parts[1]; done.add("기억 고침: ${parts[1]}") }
-                        else if (memory.none { similar(it, parts[1]) }) { memory.add(parts[1]); done.add("기억함: ${parts[1]}") }
+                        val hit = memory.entries.firstNotNullOfOrNull { (k, list) ->
+                            list.indexOfFirst { similar(it, parts[0]) }.takeIf { it >= 0 }?.let { k to it }
+                        }
+                        if (hit != null) { memory[hit.first]!![hit.second] = parts[1]; saveMemory(); done.add("기억 고침 (${hit.first}): ${parts[1]}") }
+                        else if (addFact(folder, parts[1])) done.add("기억함 ($folder): ${parts[1]}")
                     }
                 }
-                '-' -> {
-                    val hit = memory.filter { similar(it, body) }
-                    if (hit.isNotEmpty()) { memory.removeAll(hit); hit.forEach { done.add("기억 지움: $it") } }
+                '-' -> memory.forEach { (k, list) ->
+                    val hit = list.filter { similar(it, body) }
+                    if (hit.isNotEmpty()) { list.removeAll(hit); hit.forEach { done.add("기억 지움 ($k): $it") } }
                 }
             }
         }
@@ -162,11 +201,32 @@ class Store(context: Context) {
         return done
     }
 
-    fun saveMemory() = writeSafe(memoryFile, JSONArray(memory).toString())
+    /** 설정서에 넣을 기억 글 (폴더별) */
+    fun memoryText(): String = memory.entries.filter { it.value.isNotEmpty() }
+        .sortedBy { e -> folders.indexOf(e.key.substringBefore('/')).let { if (it < 0) 99 else it } }
+        .joinToString("\n") { (k, list) -> "$k:\n" + list.joinToString("\n") { "- $it" } }
 
-    private fun loadMemory(): MutableList<String> = try {
-        val a = JSONArray(memoryFile.readText()); MutableList(a.length()) { a.getString(it) }
-    } catch (_: Throwable) { mutableListOf() }
+    fun saveMemory() {
+        memory.entries.removeAll { it.value.isEmpty() }
+        val o = JSONObject()
+        memory.forEach { (k, v) -> o.put(k, JSONArray(v)) }
+        writeSafe(memoryFile, o.toString())
+    }
+
+    private fun loadMemory(): LinkedHashMap<String, MutableList<String>> {
+        val map = LinkedHashMap<String, MutableList<String>>()
+        try {
+            val raw = memoryFile.readText().trim()
+            if (raw.startsWith("[")) {
+                // 0.1.9까지의 한 줄 목록 → '나' 폴더로 옮김
+                val a = JSONArray(raw); if (a.length() > 0) map["나"] = MutableList(a.length()) { a.getString(it) }
+            } else {
+                val o = JSONObject(raw)
+                o.keys().forEach { k -> val a = o.getJSONArray(k); map[k] = MutableList(a.length()) { a.getString(it) } }
+            }
+        } catch (_: Throwable) {}
+        return map
+    }
 
     // ───────── 스킬 ─────────
 

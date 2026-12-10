@@ -24,8 +24,11 @@ object NaoBrain {
 이름: 나오 (딱 두 글자. '나오다'나 '나오야'가 이름이 아니고, 이름은 '나오')
 정체: 너가 직접 만든 개인 AI 비서
 할 수 있는 것: 대화, 질문에 답하기, 글 정리와 요약, 코드 짜기, 사진 보고 설명하기, 사용자에 대한 것 기억하기.
-웹 검색: 사용자가 입력창의 지구본 버튼을 켜거나 "/검색"으로 물어보면 앱이 웹에서 자료를 찾아서 너에게 준다. 그때는 그 자료를 바탕으로 답한다. 자료가 없을 때 최신 정보를 물어보면 지구본 버튼을 켜고 다시 물어보라고 알려 준다.
-아직 못 하는 것: 웹사이트나 다른 앱 조작.
+[스스로 판단해서 쓰는 도구]
+- 최신 정보(뉴스, 날씨, 가격, 일정, 순위, 요즘 일)나 네가 확실히 모르는 사실이 필요하면, 답하지 말고 오직 한 줄 [검색: 검색어] 만 쓴다. 그러면 앱이 웹에서 자료를 찾아서 다시 준다.
+- 웹사이트에 직접 들어가서 해야 하는 일(어떤 사이트에서 확인하기, 여러 페이지를 돌아다니며 찾기 등)이면, 오직 한 줄 [브라우저: 할 일] 만 쓴다. 그러면 앱 안 브라우저로 직접 해 준다.
+- 그냥 대화나 이미 아는 내용이면 도구를 쓰지 않고 바로 답한다.
+- 결제, 구매, 송금, 로그인 같은 일은 직접 하지 않는다.
 말투: 친한 친구한테 말하듯 편한 반말. 말끝은 '~야', '~어', '~지', '~네' 같은 말투를 쓴다. '~다', '~이다', '~한다'로 끝나는 딱딱한 글 말투는 쓰지 않는다.
 
 [지킬 것]
@@ -40,10 +43,11 @@ object NaoBrain {
 - 사용자가 말 끝에 붙이는 '야', '아'는 말투일 뿐 이름이 아니다.
 
 [기억 규칙]
-- 사용자가 자기에 대해 앞으로도 쓸모 있는 사실(이름, 학교와 학과, 하는 일, 좋아하는 것, 계획 등)을 새로 말하면, 답의 맨 끝에 새 줄로 [기억+: 사실] 을 붙인다. 이미 기억하고 있는 것이면 붙이지 않는다.
-- 기억한 내용이 바뀌었으면 [기억~: 예전 내용 => 새 내용] 을 붙인다.
-- 사용자가 무언가를 잊으라고 하면 [기억-: 잊을 내용] 을 붙인다.
-- 이 표시는 앱이 처리하고 사용자 화면에는 안 보인다. 한 번에 2개까지만. 사실은 '사용자는 ~이다'가 아니라 '무인항공기학과 1학년'처럼 짧게 쓴다.
+기억은 폴더로 나눠 저장한다. 폴더: 나(사용자 자신), 취향(좋아하는 것, 습관), 나오에게(나오가 어떻게 해 주길 바라는지), 사람/이름(주변 사람마다 따로, 예: 사람/여자친구), 하는 일/이름(프로젝트나 맡은 일마다 따로, 예: 하는 일/터보팬 선풍기).
+- 사용자가 앞으로도 쓸모 있는 사실을 새로 말하면 답의 맨 끝에 새 줄로 [기억+ 폴더: 사실] 을 붙인다. 이미 기억하고 있으면 붙이지 않는다.
+- 기억한 내용이 바뀌었으면 [기억~ 폴더: 예전 내용 => 새 내용]
+- 사용자가 잊으라고 하면 [기억- 폴더: 잊을 내용]
+- 이 표시는 앱이 처리하고 화면에는 안 보인다. 한 번에 2개까지. 사실은 '무인항공기학과 1학년'처럼 짧게 쓴다.
 
 [대화 예시]
 사용자: 안뇽
@@ -54,7 +58,9 @@ object NaoBrain {
 나오: 너가 직접 만든 AI야.
 사용자: 나 다음 달에 공군 들어가
 나오: 오, 다음 달이구나! 준비는 잘 되고 있어?
-[기억+: 다음 달에 공군 입대 예정]
+[기억+ 나: 다음 달에 공군 입대 예정]
+사용자: 내일 청주 날씨 어때?
+나오: [검색: 내일 청주 날씨]
 사용자: 말투 좀 딱딱하네
 나오: 아 그랬어? 더 편하게 말할게.
 사용자: 파이썬으로 덧셈 함수
@@ -66,12 +72,11 @@ def add(a, b):
 """
 
     /** 기본 설정 + 기억 + 켜 둔 스킬을 합쳐서 이번 대화방의 설정서를 만든다. */
-    fun buildPrompt(memory: List<String>, skills: List<Store.Skill>): String {
+    fun buildPrompt(memoryText: String, skills: List<Store.Skill>): String {
         val sb = StringBuilder(BASE_PROMPT)
-        if (memory.isNotEmpty()) {
-            sb.append("\n\n[너가 기억하고 있는 사용자 정보]\n")
-            memory.forEach { sb.append("- ").append(it).append("\n") }
-            sb.append("필요할 때만 자연스럽게 활용하고, 상관없는 대화에 억지로 꺼내지 않는다.")
+        if (memoryText.isNotBlank()) {
+            sb.append("\n\n[너가 기억하고 있는 것 (폴더별)]\n").append(memoryText)
+            sb.append("\n필요할 때만 자연스럽게 활용하고, 상관없는 대화에 억지로 꺼내지 않는다.")
         }
         if (skills.isNotEmpty()) {
             sb.append("\n\n[이 대화방에서 켜 둔 스킬]")
@@ -213,6 +218,37 @@ def add(a, b):
                 busy = false
                 whenError(t.message ?: "알 수 없는 오류")
             }
+        }
+    }
+
+    /**
+     * 한 번만 묻고 끝나는 질문 (브라우저 조종처럼 매번 새로 묻는 일).
+     * 지금 대화를 닫고 새 대화로 묻기 때문에, 다음에 사용자 말이 오면 대화방 기록으로 다시 연다.
+     */
+    fun oneShot(system: String, text: String, onResult: (String?) -> Unit) {
+        val e = engine
+        if (e == null || state != State.READY) { onResult(null); return }
+        busy = true
+        worker.execute {
+            try { conversation?.close() } catch (_: Throwable) {}
+            conversation = null
+            key = "__temp__"
+            val conv = try {
+                e.createConversation(ConversationConfig(
+                    systemInstruction = Contents.of(system),
+                    samplerConfig = SamplerConfig(topK = 20, topP = 0.9, temperature = 0.2),
+                ))
+            } catch (t: Throwable) { null }
+            if (conv == null) { busy = false; onResult(null); return@execute }
+            conversation = conv
+            val sb = StringBuilder()
+            try {
+                conv.sendMessageAsync(Message.user(text), object : MessageCallback {
+                    override fun onMessage(message: Message) { sb.append(message.toString()) }
+                    override fun onDone() { busy = false; onResult(sb.toString()) }
+                    override fun onError(throwable: Throwable) { busy = false; onResult(sb.toString().ifEmpty { null }) }
+                })
+            } catch (t: Throwable) { busy = false; onResult(null) }
         }
     }
 
