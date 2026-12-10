@@ -1,14 +1,17 @@
 package com.light.nao
 
 import android.app.Activity
-import android.app.AlertDialog
+import android.app.Dialog
 import android.app.DownloadManager
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
+import android.content.res.ColorStateList
 import android.graphics.Color
 import android.graphics.Typeface
+import android.graphics.drawable.ColorDrawable
+import android.graphics.drawable.Drawable
 import android.graphics.drawable.GradientDrawable
 import android.net.Uri
 import android.os.Build
@@ -16,20 +19,28 @@ import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
 import android.os.StatFs
+import android.text.Editable
 import android.text.InputType
+import android.text.TextUtils
+import android.text.TextWatcher
 import android.util.TypedValue
 import android.view.Gravity
+import android.view.HapticFeedbackConstants
 import android.view.View
 import android.view.ViewGroup
 import android.view.ViewGroup.LayoutParams.MATCH_PARENT
 import android.view.ViewGroup.LayoutParams.WRAP_CONTENT
+import android.view.Window
 import android.view.WindowInsets
+import android.view.WindowInsetsController
+import android.view.WindowManager
+import android.view.animation.DecelerateInterpolator
 import android.view.inputmethod.EditorInfo
 import android.view.inputmethod.InputMethodManager
-import android.widget.Button
 import android.widget.EditText
 import android.widget.FrameLayout
 import android.widget.HorizontalScrollView
+import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.ProgressBar
 import android.widget.ScrollView
@@ -39,6 +50,13 @@ import android.window.OnBackInvokedCallback
 import android.window.OnBackInvokedDispatcher
 import java.io.File
 
+/**
+ * 나오의 화면.
+ * 디자인: 애플(깔끔한 글꼴, 아래에서 올라오는 시트, 부드러운 움직임)
+ *       + 클로드(나오의 답은 말풍선 없이 글로, 떠 있는 입력창, 첫 화면 인사)
+ *       + 피클(둥근 추천 버튼, 가볍고 친근한 느낌)
+ * 색은 도저블루(#1E90FF) 하나만 포인트로 쓴다.
+ */
 class MainActivity : Activity() {
 
     companion object {
@@ -51,28 +69,44 @@ class MainActivity : Activity() {
         const val REQ_SAVE_ALL = 12
 
         val BLUE = Color.parseColor("#1E90FF")
-        val LIGHT_BLUE = Color.parseColor("#E8F3FF")
+        val BLUE_SOFT = Color.parseColor("#EAF4FF")
         val BG = Color.parseColor("#FFFFFF")
-        val AI_BUBBLE = Color.parseColor("#F1F3F5")
-        val TEXT = Color.parseColor("#16181D")
-        val SUB = Color.parseColor("#8A8F98")
-        val RED = Color.parseColor("#E5484D")
+        val SURFACE = Color.parseColor("#F5F6F8")     // 옅은 회색 면 (애플 그룹 배경 느낌)
+        val LINE = Color.parseColor("#E8E9ED")
+        val TEXT = Color.parseColor("#1C1C1E")        // 애플 기본 글자색
+        val SUB = Color.parseColor("#8E8E93")         // 애플 보조 글자색
+        val DISABLED = Color.parseColor("#D1D1D6")
+        val RED = Color.parseColor("#FF3B30")
+        val GREEN = Color.parseColor("#34C759")
+        val ORANGE = Color.parseColor("#FF9F0A")
+        val CODE_BG = Color.parseColor("#1F2228")
+        val CODE_HEAD = Color.parseColor("#2A2E36")
+        val CODE_TEXT = Color.parseColor("#E8EAED")
     }
+
+    // ───────── 글꼴 (프리텐다드) ─────────
+    private val fRegular by lazy { font("Pretendard-Regular.otf") }
+    private val fSemi by lazy { font("Pretendard-SemiBold.otf") }
+    private val fBold by lazy { font("Pretendard-Bold.otf") }
+    private fun font(name: String): Typeface =
+        try { Typeface.createFromAsset(assets, "fonts/$name") } catch (_: Throwable) { Typeface.DEFAULT }
 
     private val ui = Handler(Looper.getMainLooper())
     private lateinit var frame: FrameLayout
     private lateinit var root: LinearLayout
+    private lateinit var topBar: LinearLayout
     private lateinit var roomTitle: TextView
+    private lateinit var statusDot: View
     private lateinit var status: TextView
-    private lateinit var newChatBtn: TextView
-    private lateinit var moreBtn: TextView
+    private lateinit var newChatBtn: ImageView
     private lateinit var body: FrameLayout
     private lateinit var chatScroll: ScrollView
     private lateinit var chatList: LinearLayout
-    private lateinit var inputBar: LinearLayout
+    private lateinit var composer: LinearLayout
     private lateinit var input: EditText
-    private lateinit var sendBtn: Button
-    private var panel: View? = null
+    private lateinit var sendBtn: FrameLayout
+    private lateinit var sendIcon: ImageView
+    private var panel: FrameLayout? = null
     private var backCallback: OnBackInvokedCallback? = null
 
     private val prefs by lazy { getSharedPreferences("nao", Context.MODE_PRIVATE) }
@@ -83,7 +117,90 @@ class MainActivity : Activity() {
     private var pendingText: String? = null
     private var pendingAnswer: LinearLayout? = null
 
-    // ───────────────────────── 화면 만들기 ─────────────────────────
+    // ═════════════════════════ 작은 도구들 ═════════════════════════
+
+    private fun dp(v: Int) = TypedValue.applyDimension(
+        TypedValue.COMPLEX_UNIT_DIP, v.toFloat(), resources.displayMetrics
+    ).toInt()
+
+    private fun rounded(color: Int, radius: Int, stroke: Int = 0) = GradientDrawable().apply {
+        setColor(color); cornerRadius = dp(radius).toFloat()
+        if (stroke != 0) setStroke(dp(1), stroke)
+    }
+
+    private fun text(
+        s: CharSequence, size: Float = 16f, color: Int = TEXT,
+        face: Typeface = fRegular, line: Float = 1.0f,
+    ) = TextView(this).apply {
+        this.text = s; textSize = size; setTextColor(color); typeface = face
+        includeFontPadding = false
+        if (line != 1.0f) setLineSpacing(0f, line)
+    }
+
+    private fun icon(res: Int, color: Int, size: Int = 24): ImageView = ImageView(this).apply {
+        setImageDrawable(getDrawable(res)!!.mutate().apply { setTint(color) })
+        layoutParams = LinearLayout.LayoutParams(dp(size), dp(size))
+    }
+
+    /** 눌렀을 때 살짝 작아졌다 돌아오는 느낌 (애플 버튼 느낌) */
+    private fun View.pressable(onClick: () -> Unit) {
+        isClickable = true
+        setOnTouchListener { v, e ->
+            when (e.actionMasked) {
+                android.view.MotionEvent.ACTION_DOWN -> v.animate().scaleX(0.96f).scaleY(0.96f).alpha(0.75f).setDuration(90).start()
+                android.view.MotionEvent.ACTION_UP, android.view.MotionEvent.ACTION_CANCEL ->
+                    v.animate().scaleX(1f).scaleY(1f).alpha(1f).setDuration(140).start()
+            }
+            false
+        }
+        setOnClickListener { onClick() }
+    }
+
+    private fun iconButton(res: Int, color: Int = TEXT, onClick: () -> Unit) = ImageView(this).apply {
+        setImageDrawable(getDrawable(res)!!.mutate().apply { setTint(color) })
+        setPadding(dp(10), dp(10), dp(10), dp(10))
+        layoutParams = LinearLayout.LayoutParams(dp(44), dp(44))
+        pressable(onClick)
+    }
+
+    private fun pill(label: String, primary: Boolean, onClick: () -> Unit) = TextView(this).apply {
+        text = label
+        textSize = 16f
+        typeface = fSemi
+        gravity = Gravity.CENTER
+        includeFontPadding = false
+        setTextColor(if (primary) Color.WHITE else TEXT)
+        background = rounded(if (primary) BLUE else SURFACE, 16)
+        setPadding(dp(18), dp(15), dp(18), dp(15))
+        pressable(onClick)
+    }
+
+    /** 나오 로고: 파란 원 안에 흰 말풍선 */
+    private fun logo(size: Int): FrameLayout = FrameLayout(this).apply {
+        background = GradientDrawable(GradientDrawable.Orientation.TL_BR,
+            intArrayOf(Color.parseColor("#4FB0FF"), BLUE)).apply { shape = GradientDrawable.OVAL }
+        val ic = ImageView(this@MainActivity).apply { setImageDrawable(getDrawable(R.drawable.ic_logo)) }
+        addView(ic, FrameLayout.LayoutParams((size * 0.62).toInt(), (size * 0.62).toInt(), Gravity.CENTER))
+        layoutParams = LinearLayout.LayoutParams(size, size)
+    }
+
+    private fun toast(t: String) = Toast.makeText(this, t, Toast.LENGTH_SHORT).show()
+
+    private fun copy(t: String) {
+        (getSystemService(CLIPBOARD_SERVICE) as ClipboardManager).setPrimaryClip(ClipData.newPlainText("나오", t))
+        toast("복사했어요")
+    }
+
+    private fun openKeyboard() {
+        input.requestFocus()
+        (getSystemService(INPUT_METHOD_SERVICE) as InputMethodManager).showSoftInput(input, InputMethodManager.SHOW_IMPLICIT)
+    }
+
+    private fun hideKeyboard() {
+        (getSystemService(INPUT_METHOD_SERVICE) as InputMethodManager).hideSoftInputFromWindow(input.windowToken, 0)
+    }
+
+    // ═════════════════════════ 화면 만들기 ═════════════════════════
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -92,126 +209,122 @@ class MainActivity : Activity() {
         decideStart()
     }
 
-    private fun dp(v: Int) = TypedValue.applyDimension(
-        TypedValue.COMPLEX_UNIT_DIP, v.toFloat(), resources.displayMetrics
-    ).toInt()
-
-    private fun rounded(color: Int, radius: Int) = GradientDrawable().apply {
-        setColor(color); cornerRadius = dp(radius).toFloat()
-    }
-
-    private fun iconButton(label: String, onClick: () -> Unit) = TextView(this).apply {
-        text = label
-        setTextColor(TEXT)
-        textSize = 22f
-        gravity = Gravity.CENTER
-        setPadding(dp(10), dp(4), dp(10), dp(4))
-        setOnClickListener { onClick() }
-    }
-
     private fun buildUi() {
         window.statusBarColor = Color.TRANSPARENT
         window.navigationBarColor = Color.TRANSPARENT
+        if (Build.VERSION.SDK_INT >= 30) {
+            window.insetsController?.setSystemBarsAppearance(
+                WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS or WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS,
+                WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS or WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS,
+            )
+        }
 
         frame = FrameLayout(this).apply { setBackgroundColor(BG) }
         root = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         frame.addView(root, FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT))
 
-        // 위쪽 막대: ☰ 대화 목록 | 나오 + 방 이름 + 상태 | ⋯ 메뉴 | 새 대화
-        val top = LinearLayout(this).apply {
+        // ── 위쪽 막대: [목록]  방 이름 ▾ / 상태  [새 대화] ──
+        topBar = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
-            setPadding(dp(8), dp(10), dp(12), dp(10))
+            setPadding(dp(6), dp(6), dp(6), dp(6))
         }
-        top.addView(iconButton("☰") { openPanel() })
-        val titleBox = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(4), 0, 0, 0) }
-        val titleRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.BOTTOM }
-        titleRow.addView(TextView(this).apply {
-            text = "나오"; setTextColor(BLUE); textSize = 22f; typeface = Typeface.DEFAULT_BOLD
+        topBar.addView(iconButton(R.drawable.ic_menu) { openPanel() })
+        val center = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.CENTER
+            pressable { roomMenu() }
+        }
+        val titleRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
+        roomTitle = text("나오", 16f, TEXT, fSemi).apply {
+            maxLines = 1; ellipsize = TextUtils.TruncateAt.END; maxWidth = dp(220)
+        }
+        titleRow.addView(roomTitle)
+        titleRow.addView(icon(R.drawable.ic_chevron_down, SUB, 16).apply {
+            (layoutParams as LinearLayout.LayoutParams).leftMargin = dp(2)
         })
-        roomTitle = TextView(this).apply {
-            setTextColor(TEXT); textSize = 14f; maxLines = 1
-            ellipsize = android.text.TextUtils.TruncateAt.END
-            setPadding(dp(8), 0, 0, dp(3))
+        center.addView(titleRow)
+        val statusRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL
+            setPadding(0, dp(3), 0, 0)
         }
-        titleRow.addView(roomTitle, LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f))
-        titleBox.addView(titleRow, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
-        status = TextView(this).apply { setTextColor(SUB); textSize = 12f }
-        titleBox.addView(status)
-        top.addView(titleBox, LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f))
-        moreBtn = iconButton("⋯") { roomMenu() }.apply { visibility = View.GONE }
-        top.addView(moreBtn)
-        newChatBtn = TextView(this).apply {
-            text = "새 대화"
-            setTextColor(BLUE)
-            textSize = 14f
-            setPadding(dp(14), dp(8), dp(14), dp(8))
-            background = GradientDrawable().apply {
-                setStroke(dp(1), BLUE); cornerRadius = dp(18).toFloat()
-            }
-            visibility = View.GONE
-            setOnClickListener { onNewRoom() }
-        }
-        top.addView(newChatBtn)
-        root.addView(top, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
+        statusDot = View(this).apply { background = GradientDrawable().apply { shape = GradientDrawable.OVAL; setColor(ORANGE) } }
+        statusRow.addView(statusDot, LinearLayout.LayoutParams(dp(6), dp(6)).apply { rightMargin = dp(5) })
+        status = text("", 11f, SUB)
+        statusRow.addView(status)
+        center.addView(statusRow)
+        topBar.addView(center, LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f))
+        newChatBtn = iconButton(R.drawable.ic_new_chat) { onNewRoom() }
+        topBar.addView(newChatBtn)
+        topBar.visibility = View.INVISIBLE
+        root.addView(topBar, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
 
-        // 가운데: 대화 목록 또는 안내 화면
+        // ── 가운데: 대화 ──
         body = FrameLayout(this)
         chatList = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(dp(14), dp(4), dp(14), dp(12))
+            setPadding(dp(18), dp(8), dp(18), dp(20))
             // 말풍선이 입력칸의 초점을 뺏지 않게 한다
             descendantFocusability = ViewGroup.FOCUS_BLOCK_DESCENDANTS
         }
         chatScroll = ScrollView(this).apply {
             isFillViewport = true
             isFocusable = false
+            isVerticalScrollBarEnabled = false
+            overScrollMode = View.OVER_SCROLL_NEVER
             descendantFocusability = ViewGroup.FOCUS_BLOCK_DESCENDANTS
             addView(chatList, FrameLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
         }
         body.addView(chatScroll, FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT))
         root.addView(body, LinearLayout.LayoutParams(MATCH_PARENT, 0, 1f))
 
-        // 아래쪽: 입력칸 + 보내기
-        inputBar = LinearLayout(this).apply {
+        // ── 아래: 떠 있는 입력창 (클로드 느낌) ──
+        composer = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-            setPadding(dp(12), dp(8), dp(12), dp(10))
+            gravity = Gravity.BOTTOM
+            background = rounded(BG, 26, LINE)
+            elevation = dp(10).toFloat()
+            setPadding(dp(18), dp(6), dp(6), dp(6))
             visibility = View.GONE
         }
         input = EditText(this).apply {
-            hint = "나오에게 말하기"
+            hint = "나오에게 물어보기"
             setHintTextColor(SUB)
             setTextColor(TEXT)
+            typeface = fRegular
             textSize = 16f
-            background = rounded(AI_BUBBLE, 22)
-            setPadding(dp(16), dp(11), dp(16), dp(11))
-            maxLines = 5
+            background = null
+            setPadding(0, dp(11), dp(8), dp(11))
+            maxLines = 6
             inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_MULTI_LINE or
                 InputType.TYPE_TEXT_FLAG_CAP_SENTENCES
             imeOptions = EditorInfo.IME_ACTION_SEND
             isFocusable = true
             isFocusableInTouchMode = true
+            if (Build.VERSION.SDK_INT >= 29) textCursorDrawable = rounded(BLUE, 1).apply { setSize(dp(2), dp(20)) }
             // 한 번만 눌러도 바로 키보드가 뜨게 한다
             setOnClickListener { openKeyboard() }
             setOnFocusChangeListener { _, has -> if (has) openKeyboard() }
+            addTextChangedListener(object : TextWatcher {
+                override fun beforeTextChanged(s: CharSequence?, a: Int, b: Int, c: Int) {}
+                override fun onTextChanged(s: CharSequence?, a: Int, b: Int, c: Int) {}
+                override fun afterTextChanged(s: Editable?) { refreshButtons() }
+            })
+            setOnEditorActionListener { _, action, _ ->
+                if (action == EditorInfo.IME_ACTION_SEND) { onSendOrStop(); true } else false
+            }
         }
-        inputBar.addView(input, LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f))
-        sendBtn = Button(this).apply {
-            text = "보내기"
-            setTextColor(Color.WHITE)
-            textSize = 15f
-            isAllCaps = false
-            background = rounded(BLUE, 22)
-            minWidth = 0; minimumWidth = 0
-            setPadding(dp(18), 0, dp(18), 0)
-            stateListAnimator = null
-            setOnClickListener { onSendOrStop() }
+        composer.addView(input, LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f))
+        sendBtn = FrameLayout(this).apply {
+            background = GradientDrawable().apply { shape = GradientDrawable.OVAL; setColor(DISABLED) }
+            pressable { onSendOrStop() }
         }
-        inputBar.addView(sendBtn, LinearLayout.LayoutParams(WRAP_CONTENT, dp(46)).apply {
-            leftMargin = dp(8)
+        sendIcon = ImageView(this).apply { setImageDrawable(getDrawable(R.drawable.ic_arrow_up)!!.mutate().apply { setTint(Color.WHITE) }) }
+        sendBtn.addView(sendIcon, FrameLayout.LayoutParams(dp(20), dp(20), Gravity.CENTER))
+        composer.addView(sendBtn, LinearLayout.LayoutParams(dp(38), dp(38)).apply { bottomMargin = dp(2) })
+        root.addView(composer, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply {
+            setMargins(dp(12), dp(4), dp(12), dp(10))
         })
-        root.addView(inputBar, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
 
         // 상태바, 내비게이션바, 키보드 높이만큼 여백을 준다
         frame.setOnApplyWindowInsetsListener { v, insets ->
@@ -223,7 +336,7 @@ class MainActivity : Activity() {
         }
     }
 
-    // ───────────────────────── 시작 순서 ─────────────────────────
+    // ═════════════════════════ 시작 순서 ═════════════════════════
 
     private fun decideStart() {
         when {
@@ -237,46 +350,41 @@ class MainActivity : Activity() {
     private fun modelReady() =
         prefs.getBoolean("modelOk", false) && modelFile.exists() && modelFile.length() > MODEL_MIN_BYTES
 
+    /** 화면 가운데 안내 (두뇌 받기 등) */
     private fun centerPanel(vararg views: View) {
         body.removeAllViews()
         val box = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            gravity = Gravity.CENTER
+            gravity = Gravity.CENTER_HORIZONTAL
             setPadding(dp(32), 0, dp(32), dp(40))
         }
-        views.forEach { box.addView(it, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { topMargin = dp(10) }) }
-        body.addView(box, FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT))
-    }
-
-    private fun label(text: String, size: Float = 15f, color: Int = TEXT, bold: Boolean = false) =
-        TextView(this).apply {
-            this.text = text; textSize = size; setTextColor(color)
-            gravity = Gravity.CENTER
-            if (bold) typeface = Typeface.DEFAULT_BOLD
-            setLineSpacing(0f, 1.25f)
+        val wrap = LinearLayout(this).apply { gravity = Gravity.CENTER; addView(box, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT)) }
+        views.forEach { v ->
+            val lp = if (v.layoutParams is LinearLayout.LayoutParams && v is FrameLayout && v.background is GradientDrawable && (v.layoutParams as LinearLayout.LayoutParams).width > 0)
+                LinearLayout.LayoutParams((v.layoutParams as LinearLayout.LayoutParams).width, (v.layoutParams as LinearLayout.LayoutParams).height)
+            else LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT)
+            lp.topMargin = dp(12)
+            box.addView(v, lp)
         }
-
-    private fun blueButton(text: String, onClick: () -> Unit) = Button(this).apply {
-        this.text = text
-        setTextColor(Color.WHITE); textSize = 16f; isAllCaps = false
-        background = rounded(BLUE, 24)
-        stateListAnimator = null
-        setPadding(dp(20), dp(14), dp(20), dp(14))
-        setOnClickListener { onClick() }
+        body.addView(wrap, FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT))
     }
 
-    // ───────────────────────── 모델 받기 ─────────────────────────
+    private fun centered(t: TextView) = t.apply { gravity = Gravity.CENTER }
+
+    // ═════════════════════════ 두뇌 받기 ═════════════════════════
 
     private fun showDownloadIntro(extra: String = "") {
-        status.text = "두뇌가 아직 없어요"
+        topBar.visibility = View.INVISIBLE
+        composer.visibility = View.GONE
         val free = StatFs(getExternalFilesDir(null)!!.path).availableBytes
         val freeGb = "%.1f".format(free / 1_000_000_000.0)
         centerPanel(
-            label("나오의 두뇌 받기", 22f, BLUE, true),
-            label("처음 한 번만 Gemma 4 E4B 모델(약 3.7GB)을 받아요.\n와이파이에서 받는 걸 추천해요.\n받은 뒤에는 인터넷 없이도 대화할 수 있어요.", 15f, SUB),
-            label("남은 저장공간: ${freeGb}GB", 13f, SUB),
-            label(extra, 14f, Color.parseColor("#E5484D")),
-            blueButton("두뇌 받기 시작") { startDownload() },
+            logo(dp(72)),
+            centered(text("나오의 두뇌 받기", 24f, TEXT, fBold)),
+            centered(text("처음 한 번만 Gemma 4 E4B 모델(약 3.7GB)을 받아요.\n와이파이에서 받는 걸 추천해요.\n받은 뒤에는 인터넷 없이도 대화할 수 있어요.", 15f, SUB, line = 1.45f)),
+            centered(text("남은 저장공간 ${freeGb}GB", 13f, SUB)),
+            centered(text(extra, 14f, RED)),
+            pill("두뇌 받기 시작", true) { startDownload() },
         )
     }
 
@@ -302,16 +410,19 @@ class MainActivity : Activity() {
     }
 
     private fun watchDownload() {
-        status.text = "두뇌 받는 중"
+        topBar.visibility = View.INVISIBLE
+        composer.visibility = View.GONE
         val bar = ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal).apply {
             max = 1000
-            progressTintList = android.content.res.ColorStateList.valueOf(BLUE)
+            progressTintList = ColorStateList.valueOf(BLUE)
+            progressBackgroundTintList = ColorStateList.valueOf(LINE)
         }
-        val pct = label("준비 중…", 15f, SUB)
+        val pct = centered(text("준비 중…", 15f, SUB))
         centerPanel(
-            label("나오의 두뇌 받는 중", 22f, BLUE, true),
+            logo(dp(72)),
+            centered(text("두뇌 받는 중", 24f, TEXT, fBold)),
             bar, pct,
-            label("앱을 닫아도 계속 받아져요.", 13f, SUB),
+            centered(text("앱을 닫아도 계속 받아져요.", 13f, SUB)),
         )
         val dm = getSystemService(DOWNLOAD_SERVICE) as DownloadManager
         val id = prefs.getLong("downloadId", -1L)
@@ -350,9 +461,7 @@ class MainActivity : Activity() {
                     else -> {
                         if (total > 0) {
                             bar.progress = (done * 1000 / total).toInt()
-                            pct.text = "%.2f / %.2f GB  (%d%%)".format(
-                                done / 1e9, total / 1e9, done * 100 / total
-                            )
+                            pct.text = "%.2f / %.2f GB  ·  %d%%".format(done / 1e9, total / 1e9, done * 100 / total)
                         } else {
                             pct.text = "%.2f GB 받음".format(done / 1e9)
                         }
@@ -365,7 +474,7 @@ class MainActivity : Activity() {
         ui.post(tick)
     }
 
-    // ───────────────────────── 두뇌 ─────────────────────────
+    // ═════════════════════════ 두뇌 ═════════════════════════
 
     /** 지금 방에 맞는 설정서 (기본 + 기억 + 이 방에서 켠 스킬) */
     private fun promptFor(room: Store.Room): String =
@@ -374,7 +483,7 @@ class MainActivity : Activity() {
     private fun keyFor(room: Store.Room, prompt: String) = room.id + "|" + prompt.hashCode()
 
     private fun startBrain() {
-        status.text = "두뇌 깨우는 중… (먼저 써 둬도 돼요)"
+        updateStatus()
         val room = store.current
         val prompt = promptFor(room)
         // 기다리는 말이 있으면 그 말은 빼고 들려준다 (깨어난 뒤 따로 보냄)
@@ -387,16 +496,15 @@ class MainActivity : Activity() {
                     refreshButtons()
                     flushPending()
                 } else {
-                    status.text = "두뇌를 깨우지 못했어요"
+                    updateStatus()
+                    composer.visibility = View.GONE
                     centerPanel(
-                        label("두뇌를 깨우지 못했어요", 20f, RED, true),
-                        label(NaoBrain.lastError, 13f, SUB),
-                        blueButton("다시 시도") { showChat(); startBrain() },
-                        blueButton("두뇌 다시 받기") {
+                        logo(dp(64)),
+                        centered(text("두뇌를 깨우지 못했어요", 20f, TEXT, fBold)),
+                        centered(text(NaoBrain.lastError, 13f, SUB)),
+                        pill("다시 시도", true) { showChat(); startBrain() },
+                        pill("두뇌 다시 받기", false) {
                             prefs.edit().putBoolean("modelOk", false).apply()
-                            inputBar.visibility = View.GONE
-                            newChatBtn.visibility = View.GONE
-                            moreBtn.visibility = View.GONE
                             showDownloadIntro()
                         },
                     )
@@ -416,31 +524,30 @@ class MainActivity : Activity() {
     }
 
     private fun updateStatus() {
-        roomTitle.text = store.current.title
+        roomTitle.text = store.current.title.let { if (it == "새 대화") "나오" else it }
         val skillCount = store.current.skills.count { id -> store.skills.any { it.id == id } }
         val extra = buildString {
             if (store.memory.isNotEmpty()) append(" · 기억 ").append(store.memory.size)
             if (skillCount > 0) append(" · 스킬 ").append(skillCount)
         }
-        status.text = when (NaoBrain.state) {
-            NaoBrain.State.READY -> "준비됨 · ${NaoBrain.backendName}$extra"
-            NaoBrain.State.LOADING -> "두뇌 깨우는 중… (먼저 써 둬도 돼요)"
-            else -> status.text
+        val (color, label) = when (NaoBrain.state) {
+            NaoBrain.State.READY -> GREEN to "준비됨 · ${NaoBrain.backendName}$extra"
+            NaoBrain.State.LOADING -> ORANGE to "두뇌 깨우는 중 · 먼저 써 둬도 돼요"
+            NaoBrain.State.ERROR -> RED to "두뇌를 깨우지 못했어요"
+            else -> ORANGE to "준비 중"
         }
+        (statusDot.background as GradientDrawable).setColor(color)
+        status.text = label
     }
 
-    // ───────────────────────── 대화 화면 ─────────────────────────
+    // ═════════════════════════ 대화 화면 ═════════════════════════
 
     private fun showChat() {
         body.removeAllViews()
         body.addView(chatScroll, FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT))
-        inputBar.visibility = View.VISIBLE
-        newChatBtn.visibility = View.VISIBLE
-        moreBtn.visibility = View.VISIBLE
+        topBar.visibility = View.VISIBLE
+        composer.visibility = View.VISIBLE
         renderRoom()
-        input.setOnEditorActionListener { _, action, _ ->
-            if (action == EditorInfo.IME_ACTION_SEND) { onSendOrStop(); true } else false
-        }
         updateStatus()
         refreshButtons()
     }
@@ -449,140 +556,208 @@ class MainActivity : Activity() {
     private fun renderRoom() {
         chatList.removeAllViews()
         val room = store.current
-        if (room.messages.isEmpty()) addTextBubble("안녕, 나는 나오야. 뭐든 말해 줘.", false)
+        if (room.messages.isEmpty()) showWelcome()
         else room.messages.forEach { m ->
-            if (m.fromUser) addTextBubble(m.text, true) else renderAnswer(newAnswerBox(), m.text)
+            if (m.fromUser) addUserBubble(m.text, animate = false)
+            else renderAnswer(newAnswerBox(animate = false), m.text, done = true)
         }
-        roomTitle.text = room.title
+        updateStatus()
         scrollToBottom()
     }
 
-    private fun openKeyboard() {
-        input.requestFocus()
-        (getSystemService(INPUT_METHOD_SERVICE) as InputMethodManager)
-            .showSoftInput(input, InputMethodManager.SHOW_IMPLICIT)
-    }
-
-    private fun hideKeyboard() {
-        (getSystemService(INPUT_METHOD_SERVICE) as InputMethodManager)
-            .hideSoftInputFromWindow(input.windowToken, 0)
-    }
-
-    private fun toast(t: String) = Toast.makeText(this, t, Toast.LENGTH_SHORT).show()
-
-    private fun copy(text: String) {
-        val cm = getSystemService(CLIPBOARD_SERVICE) as ClipboardManager
-        cm.setPrimaryClip(ClipData.newPlainText("나오", text))
-        toast("복사했어요")
-    }
-
-    private fun bubbleText(text: String, fromUser: Boolean) = TextView(this).apply {
-        this.text = text
-        textSize = 16f
-        setLineSpacing(0f, 1.25f)
-        setTextColor(if (fromUser) Color.WHITE else TEXT)
-        // 길게 누르면 복사
-        setOnLongClickListener { copy(this.text.toString()); true }
-    }
-
-    private fun addTextBubble(text: String, fromUser: Boolean): TextView {
-        val tv = bubbleText(text, fromUser).apply {
-            setPadding(dp(14), dp(10), dp(14), dp(10))
-            background = rounded(if (fromUser) BLUE else AI_BUBBLE, 18)
-            maxWidth = (resources.displayMetrics.widthPixels * 0.8).toInt()
-        }
-        chatList.addView(tv, LinearLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT).apply {
-            topMargin = dp(8)
-            gravity = if (fromUser) Gravity.END else Gravity.START
-        })
-        scrollToBottom()
-        return tv
-    }
-
-    /** 나오의 대답 칸 (글과 코드 상자를 섞어 담는 상자) */
-    private fun newAnswerBox(): LinearLayout {
+    /** 빈 대화방의 첫 화면: 인사 + 추천 버튼 (피클·클로드 느낌) */
+    private fun showWelcome() {
         val box = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(dp(14), dp(10), dp(14), dp(10))
-            background = rounded(AI_BUBBLE, 18)
+            gravity = Gravity.CENTER_HORIZONTAL
+            setPadding(0, dp(56), 0, dp(16))
         }
-        chatList.addView(box, LinearLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT).apply {
-            topMargin = dp(8); gravity = Gravity.START
+        box.addView(logo(dp(64)))
+        box.addView(centered(text("안녕, 나는 나오야", 26f, TEXT, fBold)), LinearLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT).apply { topMargin = dp(18) })
+        box.addView(centered(text("뭐든 물어봐. 인터넷 없이 폰 안에서 대답할게.", 15f, SUB)),
+            LinearLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT).apply { topMargin = dp(8) })
+
+        val ideas = listOf(
+            "파이썬으로 계산기 짜 줘" to "파이썬으로 계산기 짜 줘",
+            "오늘 할 일 정리해 줘" to "오늘 할 일 정리해 줘: ",
+            "나에 대해 기억시키기" to "기억해 ",
+            "긴 글 요약하기" to "/요약 ",
+        )
+        val grid = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        ideas.chunked(2).forEach { row ->
+            val r = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+            row.forEachIndexed { i, (label, fill) ->
+                val chip = text(label, 14f, TEXT, fSemi, 1.3f).apply {
+                    background = rounded(SURFACE, 18)
+                    setPadding(dp(16), dp(16), dp(16), dp(16))
+                    minHeight = dp(68)
+                    pressable {
+                        input.setText(fill); input.setSelection(fill.length); openKeyboard()
+                        if (fill == label) onSendOrStop()
+                    }
+                }
+                r.addView(chip, LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f).apply { if (i == 1) leftMargin = dp(10) })
+            }
+            grid.addView(r, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { topMargin = dp(10) })
+        }
+        box.addView(grid, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { topMargin = dp(30) })
+        chatList.addView(box, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
+        box.alpha = 0f; box.translationY = dp(12).toFloat()
+        box.animate().alpha(1f).translationY(0f).setDuration(320).setInterpolator(DecelerateInterpolator()).start()
+    }
+
+    private fun clearWelcomeIfAny() {
+        if (store.current.messages.isEmpty()) chatList.removeAllViews()
+    }
+
+    private fun fadeIn(v: View) {
+        v.alpha = 0f; v.translationY = dp(8).toFloat()
+        v.animate().alpha(1f).translationY(0f).setDuration(220).setInterpolator(DecelerateInterpolator()).start()
+    }
+
+    /** 내 말: 오른쪽 파란 말풍선 (아이메시지 느낌) */
+    private fun addUserBubble(t: String, animate: Boolean = true) {
+        val tv = text(t, 16f, Color.WHITE, fRegular, 1.35f).apply {
+            setPadding(dp(15), dp(10), dp(15), dp(11))
+            background = rounded(BLUE, 20)
+            maxWidth = (resources.displayMetrics.widthPixels * 0.78).toInt()
+            setOnLongClickListener { copy(t); true }
+        }
+        chatList.addView(tv, LinearLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT).apply {
+            topMargin = dp(16); gravity = Gravity.END
         })
-        return box
+        if (animate) fadeIn(tv)
+        scrollToBottom()
+    }
+
+    /** 나오의 답 칸: 말풍선 없이 작은 로고 + 글 (클로드 느낌) */
+    private fun newAnswerBox(animate: Boolean = true): LinearLayout {
+        val wrap = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        val head = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
+        head.addView(logo(dp(22)))
+        head.addView(text("나오", 13f, SUB, fSemi), LinearLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT).apply { leftMargin = dp(8) })
+        wrap.addView(head)
+        val content = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; tag = "content" }
+        wrap.addView(content, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { topMargin = dp(8) })
+        chatList.addView(wrap, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { topMargin = dp(20) })
+        if (animate) fadeIn(wrap)
+        return wrap
+    }
+
+    /** 생각 중 표시: 점 세 개가 차례로 깜빡인다 */
+    private fun thinking(): View {
+        val row = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; setPadding(0, dp(6), 0, dp(6)) }
+        repeat(3) { i ->
+            val d = View(this).apply { background = GradientDrawable().apply { shape = GradientDrawable.OVAL; setColor(SUB) } }
+            row.addView(d, LinearLayout.LayoutParams(dp(7), dp(7)).apply { if (i > 0) leftMargin = dp(5) })
+            val pulse = object : Runnable {
+                var up = false
+                override fun run() {
+                    if (!d.isAttachedToWindow && up) return
+                    d.animate().alpha(if (up) 1f else 0.25f).setDuration(380).start()
+                    up = !up
+                    d.postDelayed(this, 380)
+                }
+            }
+            d.postDelayed(pulse, i * 140L)
+        }
+        return row
     }
 
     /** 대답 글을 ``` 기준으로 나눠서, 코드 부분은 코드 상자 + 복사 버튼으로 보여준다. */
-    private fun renderAnswer(box: LinearLayout, raw: String) {
-        box.removeAllViews()
-        val wide = (resources.displayMetrics.widthPixels * 0.86).toInt()
+    private fun renderAnswer(wrap: LinearLayout, raw: String, done: Boolean = false, waiting: Boolean = false) {
+        val content = wrap.findViewWithTag<LinearLayout>("content")
+        content.removeAllViews()
+        if (waiting || raw.isEmpty()) { content.addView(thinking()); return }
         val parts = raw.split("```")
         parts.forEachIndexed { i, part ->
             if (i % 2 == 0) {
                 val t = part.trim('\n', ' ')
-                if (t.isNotEmpty()) box.addView(bubbleText(t, false).apply { maxWidth = wide - dp(28) })
+                if (t.isNotEmpty()) content.addView(text(t, 16f, TEXT, fRegular, 1.45f).apply {
+                    setOnLongClickListener { copy(raw); true }
+                }, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { topMargin = if (content.childCount > 0) dp(10) else 0 })
             } else {
                 // 첫 줄은 언어 이름 (python 등)
                 val nl = part.indexOf('\n')
                 val lang = if (nl >= 0) part.substring(0, nl).trim() else ""
                 val code = (if (nl >= 0) part.substring(nl + 1) else part).trimEnd()
-                box.addView(codeBlock(lang, code), LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply {
-                    topMargin = dp(8); bottomMargin = dp(4)
+                content.addView(codeBlock(lang, code), LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply {
+                    topMargin = dp(12)
                 })
             }
         }
-        if (box.childCount == 0) box.addView(bubbleText("…", false))
-        // 코드 상자가 있으면 대답 칸을 넓게
-        box.layoutParams = (box.layoutParams as LinearLayout.LayoutParams).apply {
-            width = if (parts.size > 1) wide else WRAP_CONTENT
+        if (done) {
+            // 답 아래 작은 복사 버튼
+            val actions = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL
+                setPadding(0, dp(6), dp(10), dp(6))
+                addView(icon(R.drawable.ic_copy, SUB, 16))
+                addView(text("복사", 12f, SUB, fSemi), LinearLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT).apply { leftMargin = dp(5) })
+                pressable { copy(raw) }
+            }
+            content.addView(actions, LinearLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT).apply { topMargin = dp(8) })
         }
     }
 
+    /** 코드 상자: 어두운 배경 + 언어 이름 + 복사 */
     private fun codeBlock(lang: String, code: String): View {
-        val wrap = LinearLayout(this).apply {
+        val box = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            background = rounded(Color.parseColor("#E3E7EC"), 12)
+            background = rounded(CODE_BG, 14)
+            clipToOutline = true
         }
         val head = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
-            setPadding(dp(12), dp(6), dp(6), 0)
+            setBackgroundColor(CODE_HEAD)
+            setPadding(dp(14), dp(8), dp(8), dp(8))
         }
-        head.addView(TextView(this).apply {
-            text = lang.ifEmpty { "코드" }; textSize = 12f; setTextColor(SUB)
-        }, LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f))
-        head.addView(TextView(this).apply {
-            text = "복사"; textSize = 13f; setTextColor(BLUE)
-            typeface = Typeface.DEFAULT_BOLD
-            setPadding(dp(10), dp(6), dp(10), dp(6))
-            setOnClickListener { copy(code) }
+        head.addView(text(lang.ifEmpty { "코드" }, 12f, Color.parseColor("#9AA0A6"), fSemi), LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f))
+        head.addView(LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL
+            setPadding(dp(8), dp(4), dp(8), dp(4))
+            addView(icon(R.drawable.ic_copy, Color.parseColor("#C8CCD2"), 14))
+            addView(text("복사", 12f, Color.parseColor("#C8CCD2"), fSemi), LinearLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT).apply { leftMargin = dp(4) })
+            pressable { copy(code) }
         })
-        wrap.addView(head)
+        box.addView(head)
         val codeView = TextView(this).apply {
             text = code
             typeface = Typeface.MONOSPACE
             textSize = 13f
-            setTextColor(TEXT)
+            setTextColor(CODE_TEXT)
+            setLineSpacing(0f, 1.3f)
             setHorizontallyScrolling(true)
-            setPadding(dp(12), dp(4), dp(12), dp(12))
+            setPadding(dp(14), dp(12), dp(14), dp(14))
             setOnLongClickListener { copy(code); true }
         }
-        wrap.addView(HorizontalScrollView(this).apply {
+        box.addView(HorizontalScrollView(this).apply {
             isHorizontalScrollBarEnabled = false
             addView(codeView)
         })
-        return wrap
+        return box
     }
 
     private fun scrollToBottom() {
         chatScroll.post { chatScroll.fullScroll(View.FOCUS_DOWN) }
     }
 
+    /** 보내기 버튼 모양: 글이 없으면 회색, 있으면 파랑, 대답 중이면 검은 멈춤 */
     private fun refreshButtons() {
-        sendBtn.text = if (NaoBrain.busy) "멈춤" else "보내기"
+        if (!::sendBtn.isInitialized) return
+        val bg = sendBtn.background as GradientDrawable
+        when {
+            NaoBrain.busy -> {
+                bg.setColor(TEXT)
+                sendIcon.setImageDrawable(getDrawable(R.drawable.ic_stop)!!.mutate().apply { setTint(Color.WHITE) })
+            }
+            else -> {
+                bg.setColor(if (input.text.isNullOrBlank()) DISABLED else BLUE)
+                sendIcon.setImageDrawable(getDrawable(R.drawable.ic_arrow_up)!!.mutate().apply { setTint(Color.WHITE) })
+            }
+        }
         val idle = !NaoBrain.busy && pendingText == null
-        newChatBtn.isEnabled = idle
-        newChatBtn.alpha = if (idle) 1f else 0.4f
+        newChatBtn.alpha = if (idle) 1f else 0.35f
     }
 
     private fun isIdle(): Boolean {
@@ -590,7 +765,7 @@ class MainActivity : Activity() {
         return true
     }
 
-    // ───────────────────────── 보내기 ─────────────────────────
+    // ═════════════════════════ 보내기 ═════════════════════════
 
     private val rememberCmd = Regex("^(기억해줘|기억해 줘|기억해)[\\s:,.]+(.+)$", RegexOption.DOT_MATCHES_ALL)
     private val forgetCmd = Regex("^(잊어줘|잊어 줘|잊어|까먹어)[\\s:,.]+(.+)$", RegexOption.DOT_MATCHES_ALL)
@@ -598,37 +773,39 @@ class MainActivity : Activity() {
 
     private fun onSendOrStop() {
         if (NaoBrain.busy) { NaoBrain.stop(); return }
-        val text = input.text.toString().trim()
-        if (text.isEmpty()) return
+        val t = input.text.toString().trim()
+        if (t.isEmpty()) return
         if (pendingText != null) return  // 이미 기다리는 말이 있음
+        sendBtn.performHapticFeedback(if (Build.VERSION.SDK_INT >= 30) HapticFeedbackConstants.CONFIRM else HapticFeedbackConstants.VIRTUAL_KEY)
         input.setText("")
         val room = store.current
+        clearWelcomeIfAny()
 
         // 1) 기억 명령은 두뇌를 거치지 않고 앱이 바로 처리한다 (확실하게 저장되도록)
-        rememberCmd.find(text)?.let { m ->
+        rememberCmd.find(t)?.let { m ->
             val fact = m.groupValues[2].trim()
             store.memory.add(fact); store.saveMemory()
-            localReply(room, text, "기억했어: $fact\n(☰ → 기억 관리에서 고치거나 지울 수 있어)")
+            localReply(room, t, "기억했어: $fact\n\n목록 → 기억에서 고치거나 지울 수 있어.")
             return
         }
-        forgetCmd.find(text)?.let { m ->
+        forgetCmd.find(t)?.let { m ->
             val key = m.groupValues[2].trim()
             val hit = store.memory.filter { it.contains(key) }
-            if (hit.isEmpty()) localReply(room, text, "'$key'에 대한 기억은 없어.")
+            if (hit.isEmpty()) localReply(room, t, "'$key'에 대한 기억은 없어.")
             else {
                 store.memory.removeAll(hit); store.saveMemory()
-                localReply(room, text, "잊었어:\n" + hit.joinToString("\n") { "- $it" })
+                localReply(room, t, "잊었어:\n" + hit.joinToString("\n") { "- $it" })
             }
             return
         }
 
         // 2) /스킬이름 으로 시작하면 그 스킬의 지시문을 이번 말에만 붙인다
-        var toBrain = text
-        skillCmd.find(text)?.let { m ->
+        var toBrain = t
+        skillCmd.find(t)?.let { m ->
             val name = m.groupValues[1]
             val sk = store.skills.firstOrNull { it.name.replace(" ", "") == name }
             if (sk == null) {
-                localReply(room, text, "'$name' 스킬이 없어. 있는 스킬: " +
+                localReply(room, t, "'$name' 스킬이 없어. 있는 스킬: " +
                     store.skills.joinToString(", ") { "/" + it.name.replace(" ", "") }.ifEmpty { "없음" })
                 return
             }
@@ -636,32 +813,31 @@ class MainActivity : Activity() {
             toBrain = "[이번에 쓸 스킬: ${sk.name}]\n${sk.instructions}\n\n[요청]\n$req"
         }
 
-        addTextBubble(text, true)
-        store.addMessage(room, Store.Msg(true, text))
-        roomTitle.text = room.title
+        addUserBubble(t)
+        store.addMessage(room, Store.Msg(true, t))
+        updateStatus()
         val box = newAnswerBox()
+        renderAnswer(box, "", waiting = true)
         if (NaoBrain.state != NaoBrain.State.READY) {
             // 두뇌가 아직 깨는 중이면 기다렸다가 보낸다
             pendingText = toBrain
             pendingAnswer = box
-            renderAnswer(box, "두뇌가 깨는 중이라 잠깐만 기다려 줘…")
             if (NaoBrain.state == NaoBrain.State.ERROR || NaoBrain.state == NaoBrain.State.EMPTY) startBrain()
             refreshButtons()
             return
         }
         val history = room.messages.dropLast(1)
-        renderAnswer(box, "…")
         ensureBrain(history) { ask(toBrain, box) }
     }
 
     /** 두뇌 없이 앱이 바로 대답하는 경우 (기억 명령 등) */
     private fun localReply(room: Store.Room, userText: String, reply: String) {
-        addTextBubble(userText, true)
+        addUserBubble(userText)
         store.addMessage(room, Store.Msg(true, userText))
-        renderAnswer(newAnswerBox(), reply)
+        renderAnswer(newAnswerBox(), reply, done = true)
         store.addMessage(room, Store.Msg(false, reply))
-        roomTitle.text = room.title
         updateStatus()
+        refreshButtons()
     }
 
     private fun flushPending() {
@@ -672,28 +848,27 @@ class MainActivity : Activity() {
         ensureBrain(history) { ask(t, box) }
     }
 
-    private fun ask(text: String, box: LinearLayout) {
+    private fun ask(t: String, box: LinearLayout) {
         val room = store.current
-        renderAnswer(box, "…")
         val raw = StringBuilder()
         var lastDraw = 0L
         NaoBrain.send(
-            text,
+            t,
             onChunk = { piece ->
                 raw.append(piece)
                 val now = System.currentTimeMillis()
                 if (now - lastDraw > 120) {  // 너무 자주 다시 그리지 않게
                     lastDraw = now
                     val shown = TextFilter.clean(raw.toString()).trimStart()
-                    ui.post { renderAnswer(box, shown.ifEmpty { "…" }); scrollToBottom() }
+                    ui.post { renderAnswer(box, shown); scrollToBottom() }
                 }
             },
             whenDone = {
                 val shown = TextFilter.clean(raw.toString()).trim()
                 ui.post {
-                    if (shown.isEmpty()) renderAnswer(box, "(대답이 멈췄어)")
+                    if (shown.isEmpty()) renderAnswer(box, "(대답이 멈췄어)", done = true)
                     else {
-                        renderAnswer(box, shown)
+                        renderAnswer(box, shown, done = true)
                         store.addMessage(room, Store.Msg(false, shown))
                     }
                     scrollToBottom()
@@ -704,13 +879,12 @@ class MainActivity : Activity() {
                 val shown = TextFilter.clean(raw.toString()).trim()
                 ui.post {
                     if (shown.isEmpty()) {
-                        renderAnswer(box, "(문제가 생겨서 대화를 다시 정리할게. 한 번 더 말해 줘)\n$msg")
+                        renderAnswer(box, "문제가 생겨서 대화를 다시 정리할게. 한 번 더 말해 줘.\n($msg)", done = true)
                         // 대화가 너무 길어진 경우 등: 최근 대화만 들고 다시 연다
-                        NaoBrain.reset(promptFor(room), NaoBrain.trim(room.messages, 8), keyFor(room, promptFor(room))) {
-                            ui.post { refreshButtons() }
-                        }
+                        val p = promptFor(room)
+                        NaoBrain.reset(p, NaoBrain.trim(room.messages, 8), keyFor(room, p)) { ui.post { refreshButtons() } }
                     } else {
-                        renderAnswer(box, shown)
+                        renderAnswer(box, shown, done = true)
                         store.addMessage(room, Store.Msg(false, shown))
                     }
                     refreshButtons()
@@ -720,17 +894,104 @@ class MainActivity : Activity() {
         refreshButtons()
     }
 
-    // ───────────────────────── 대화방 ─────────────────────────
+    // ═════════════════════════ 아래에서 올라오는 시트 (애플 느낌) ═════════════════════════
+
+    /** 둥근 시트를 띄운다. build 안에서 내용(box)을 채운다. */
+    private fun sheet(title: String?, build: (LinearLayout, Dialog) -> Unit): Dialog {
+        val d = Dialog(this)
+        d.requestWindowFeature(Window.FEATURE_NO_TITLE)
+        val box = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            background = GradientDrawable().apply {
+                setColor(BG)
+                val r = dp(26).toFloat()
+                cornerRadii = floatArrayOf(r, r, r, r, 0f, 0f, 0f, 0f)
+            }
+            setPadding(dp(20), dp(10), dp(20), dp(24))
+        }
+        // 손잡이
+        box.addView(View(this).apply { background = rounded(DISABLED, 3) },
+            LinearLayout.LayoutParams(dp(38), dp(5)).apply { gravity = Gravity.CENTER_HORIZONTAL; bottomMargin = dp(14) })
+        if (title != null) box.addView(text(title, 18f, TEXT, fBold), LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { bottomMargin = dp(12) })
+        build(box, d)
+        val scroll = ScrollView(this).apply { isVerticalScrollBarEnabled = false; addView(box) }
+        d.setContentView(scroll)
+        d.window?.apply {
+            setBackgroundDrawable(ColorDrawable(Color.TRANSPARENT))
+            setLayout(MATCH_PARENT, WRAP_CONTENT)
+            setGravity(Gravity.BOTTOM)
+            setWindowAnimations(android.R.style.Animation_InputMethod)
+            setDimAmount(0.35f)
+            addFlags(WindowManager.LayoutParams.FLAG_DIM_BEHIND)
+            setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE)
+        }
+        d.show()
+        return d
+    }
+
+    /** 시트 안의 한 줄 (아이콘 + 글) */
+    private fun sheetRow(label: String, sub: String? = null, iconRes: Int? = null, danger: Boolean = false, onClick: () -> Unit) =
+        LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(dp(14), dp(14), dp(14), dp(14))
+            background = rounded(SURFACE, 14)
+            if (iconRes != null) addView(icon(iconRes, if (danger) RED else TEXT, 20).apply {
+                (layoutParams as LinearLayout.LayoutParams).rightMargin = dp(12)
+            })
+            val col = LinearLayout(this@MainActivity).apply { orientation = LinearLayout.VERTICAL }
+            col.addView(text(label, 16f, if (danger) RED else TEXT, fSemi).apply { maxLines = 2; ellipsize = TextUtils.TruncateAt.END })
+            if (sub != null) col.addView(text(sub, 13f, SUB, line = 1.3f).apply { maxLines = 2; ellipsize = TextUtils.TruncateAt.END },
+                LinearLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT).apply { topMargin = dp(3) })
+            addView(col, LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f))
+            pressable(onClick)
+        }
+
+    private fun LinearLayout.addRow(v: View) = addView(v, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { topMargin = dp(8) })
+
+    private fun field(value: String, hintText: String, lines: Int = 1) = EditText(this).apply {
+        setText(value)
+        hint = hintText
+        setHintTextColor(SUB)
+        setTextColor(TEXT)
+        typeface = fRegular
+        textSize = 16f
+        background = rounded(SURFACE, 14)
+        setPadding(dp(14), dp(13), dp(14), dp(13))
+        if (Build.VERSION.SDK_INT >= 29) textCursorDrawable = rounded(BLUE, 1).apply { setSize(dp(2), dp(20)) }
+        if (lines > 1) {
+            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_MULTI_LINE
+            minLines = lines
+            gravity = Gravity.TOP or Gravity.START
+        } else inputType = InputType.TYPE_CLASS_TEXT
+    }
+
+    private fun buttonsRow(vararg buttons: View) = LinearLayout(this).apply {
+        orientation = LinearLayout.HORIZONTAL
+        buttons.forEachIndexed { i, b ->
+            addView(b, LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f).apply { if (i > 0) leftMargin = dp(10) })
+        }
+    }
+
+    private fun confirmSheet(title: String, msg: String, okText: String, onOk: () -> Unit) {
+        sheet(title) { box, d ->
+            box.addView(text(msg, 15f, SUB, line = 1.4f))
+            box.addView(buttonsRow(
+                pill("취소", false) { d.dismiss() },
+                pill(okText, true) { d.dismiss(); onOk() }.apply { background = rounded(RED, 16) },
+            ), LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { topMargin = dp(20) })
+        }
+    }
+
+    // ═════════════════════════ 대화방 ═════════════════════════
 
     private fun onNewRoom() {
         if (!isIdle()) return
-        val cur = store.current
         // 지금 방이 비어 있으면 새로 만들지 않고 그대로 쓴다
-        if (cur.messages.isNotEmpty()) store.newRoom()
+        if (store.current.messages.isNotEmpty()) store.newRoom()
         hideKeyboard()
         closePanel()
         renderRoom()
-        updateStatus()
         input.setText("")
     }
 
@@ -740,76 +1001,81 @@ class MainActivity : Activity() {
         store.currentId = room.id
         closePanel()
         renderRoom()
-        updateStatus()
     }
 
     private fun roomMenu(room: Store.Room = store.current) {
-        val items = arrayOf("이 대화에서 쓸 스킬", "이름 바꾸기", "공유하기", "파일로 저장", "이 대화 지우기")
-        AlertDialog.Builder(this)
-            .setTitle(room.title)
-            .setItems(items) { _, which ->
-                when (which) {
-                    0 -> pickRoomSkills(room)
-                    1 -> renameRoom(room)
-                    2 -> shareText(store.exportRoom(room), room.title)
-                    3 -> { exportTarget = room; saveFile("나오-${safeName(room.title)}.md", REQ_SAVE_ROOM) }
-                    4 -> confirmDelete(room)
-                }
-            }.show()
+        hideKeyboard()
+        sheet(room.title) { box, d ->
+            val on = room.skills.count { id -> store.skills.any { it.id == id } }
+            box.addRow(sheetRow("이 대화에서 쓸 스킬", if (on > 0) "${on}개 켜짐" else "꺼짐", R.drawable.ic_skill) { d.dismiss(); pickRoomSkills(room) })
+            box.addRow(sheetRow("이름 바꾸기", iconRes = R.drawable.ic_new_chat) { d.dismiss(); renameRoom(room) })
+            box.addRow(sheetRow("공유하기", "카톡, 메모 등으로 보내기", R.drawable.ic_export) { d.dismiss(); shareText(store.exportRoom(room), room.title) })
+            box.addRow(sheetRow("파일로 저장", ".md 파일로 저장 위치 고르기", R.drawable.ic_copy) {
+                d.dismiss(); exportTarget = room; saveFile("나오-${safeName(room.title)}.md", REQ_SAVE_ROOM)
+            })
+            box.addRow(sheetRow("이 대화 지우기", danger = true, iconRes = R.drawable.ic_stop) { d.dismiss(); confirmDelete(room) })
+        }
     }
 
     private fun pickRoomSkills(room: Store.Room) {
-        if (store.skills.isEmpty()) { toast("스킬이 없어요. ☰ → 스킬 관리에서 만들어 주세요."); return }
-        val names = store.skills.map { "${it.name}  ·  ${it.whenToUse}" }.toTypedArray()
-        val checked = store.skills.map { it.id in room.skills }.toBooleanArray()
-        AlertDialog.Builder(this)
-            .setTitle("이 대화에서 항상 쓸 스킬")
-            .setMultiChoiceItems(names, checked) { _, i, on -> checked[i] = on }
-            .setPositiveButton("저장") { _, _ ->
+        if (store.skills.isEmpty()) { toast("스킬이 없어요. 목록 → 스킬에서 만들어 주세요."); return }
+        val checked = store.skills.map { it.id in room.skills }.toMutableList()
+        sheet("이 대화에서 항상 쓸 스킬") { box, d ->
+            box.addView(text("켜 둔 스킬은 이 대화방의 모든 말에 적용돼요.", 14f, SUB))
+            store.skills.forEachIndexed { i, s ->
+                lateinit var row: LinearLayout
+                val mark = text(if (checked[i]) "켜짐" else "꺼짐", 13f, if (checked[i]) BLUE else SUB, fSemi)
+                row = sheetRow(s.name, s.whenToUse.ifEmpty { null }) {
+                    checked[i] = !checked[i]
+                    mark.text = if (checked[i]) "켜짐" else "꺼짐"
+                    mark.setTextColor(if (checked[i]) BLUE else SUB)
+                    row.background = rounded(if (checked[i]) BLUE_SOFT else SURFACE, 14)
+                }
+                row.addView(mark)
+                if (checked[i]) row.background = rounded(BLUE_SOFT, 14)
+                box.addRow(row)
+            }
+            box.addView(pill("저장", true) {
                 room.skills.clear()
                 store.skills.forEachIndexed { i, s -> if (checked[i]) room.skills.add(s.id) }
-                store.saveRoom(room)
-                updateStatus()
-                toast("다음 말부터 적용돼요")
-            }
-            .setNegativeButton("취소", null)
-            .show()
+                store.saveRoom(room); updateStatus(); d.dismiss(); toast("다음 말부터 적용돼요")
+            }, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { topMargin = dp(18) })
+        }
     }
 
     private fun renameRoom(room: Store.Room) {
-        val e = dialogInput(room.title, "대화 이름")
-        AlertDialog.Builder(this).setTitle("이름 바꾸기").setView(pad(e))
-            .setPositiveButton("저장") { _, _ ->
+        sheet("이름 바꾸기") { box, d ->
+            val e = field(room.title, "대화 이름")
+            box.addView(e)
+            box.addView(pill("저장", true) {
                 val t = e.text.toString().trim()
                 if (t.isNotEmpty()) { room.title = t; store.saveRoom(room); updateStatus(); refreshPanel() }
-            }
-            .setNegativeButton("취소", null).show()
+                d.dismiss()
+            }, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { topMargin = dp(16) })
+        }
     }
 
     private fun confirmDelete(room: Store.Room) {
         if (room.id == store.currentId && !isIdle()) return
-        AlertDialog.Builder(this).setTitle("이 대화를 지울까요?")
-            .setMessage("'${room.title}' 대화가 완전히 지워져요. 되돌릴 수 없어요.")
-            .setPositiveButton("지우기") { _, _ ->
-                val wasCurrent = room.id == store.currentId
-                store.deleteRoom(room)
-                if (wasCurrent) { renderRoom(); updateStatus() }
-                refreshPanel()
-            }
-            .setNegativeButton("취소", null).show()
+        confirmSheet("이 대화를 지울까요?", "'${room.title}' 대화가 완전히 지워져요. 되돌릴 수 없어요.", "지우기") {
+            val wasCurrent = room.id == store.currentId
+            store.deleteRoom(room)
+            if (wasCurrent) renderRoom()
+            refreshPanel()
+        }
     }
 
-    // ───────────────────────── 내보내기 ─────────────────────────
+    // ═════════════════════════ 내보내기 ═════════════════════════
 
     private var exportTarget: Store.Room? = null
 
     private fun safeName(t: String) = t.replace(Regex("[^0-9A-Za-z가-힣 _-]"), "").trim().take(30).ifEmpty { "대화" }
 
-    private fun shareText(text: String, title: String) {
+    private fun shareText(t: String, title: String) {
         val i = Intent(Intent.ACTION_SEND).apply {
             type = "text/plain"
             putExtra(Intent.EXTRA_SUBJECT, "나오 대화: $title")
-            putExtra(Intent.EXTRA_TEXT, text)
+            putExtra(Intent.EXTRA_TEXT, t)
         }
         startActivity(Intent.createChooser(i, "대화 공유하기"))
     }
@@ -828,142 +1094,127 @@ class MainActivity : Activity() {
         super.onActivityResult(requestCode, resultCode, data)
         val uri = data?.data ?: return
         if (resultCode != RESULT_OK) return
-        val text = when (requestCode) {
+        val t = when (requestCode) {
             REQ_SAVE_ROOM -> exportTarget?.let { store.exportRoom(it) }
             REQ_SAVE_ALL -> store.exportAll()
             else -> null
         } ?: return
         try {
-            contentResolver.openOutputStream(uri)?.use { it.write(text.toByteArray()) }
+            contentResolver.openOutputStream(uri)?.use { it.write(t.toByteArray()) }
             toast("저장했어요")
-        } catch (t: Throwable) { toast("저장 실패: ${t.message}") }
+        } catch (e: Throwable) { toast("저장 실패: ${e.message}") }
     }
 
-    // ───────────────────────── 기억 관리 ─────────────────────────
+    // ═════════════════════════ 기억 관리 ═════════════════════════
 
     private fun memoryManager() {
-        val items = store.memory.toTypedArray()
-        AlertDialog.Builder(this)
-            .setTitle("기억 (${items.size}개)")
-            .apply {
-                if (items.isEmpty()) setMessage("아직 기억이 없어요.\n채팅에 \"기억해 나는 무인항공기학과야\"처럼 쓰거나, 아래 '추가'를 눌러요.")
-                else setItems(items) { _, i -> editMemory(i) }
-            }
-            .setPositiveButton("추가") { _, _ -> editMemory(-1) }
-            .setNegativeButton("닫기", null)
-            .show()
+        sheet("기억") { box, d ->
+            box.addView(text("나오가 모든 대화에서 알고 있는 것들이에요.\n채팅에 \"기억해 …\"라고 써도 추가돼요.", 14f, SUB, line = 1.4f))
+            if (store.memory.isEmpty()) box.addRow(text("아직 기억이 없어요.", 15f, SUB).apply { setPadding(0, dp(12), 0, dp(4)) })
+            store.memory.forEachIndexed { i, m -> box.addRow(sheetRow(m) { d.dismiss(); editMemory(i) }) }
+            box.addView(pill("기억 추가", true) { d.dismiss(); editMemory(-1) },
+                LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { topMargin = dp(18) })
+        }
     }
 
     private fun editMemory(index: Int) {
-        val e = dialogInput(if (index >= 0) store.memory[index] else "", "예: 나는 무인항공기학과 1학년이야")
-        AlertDialog.Builder(this)
-            .setTitle(if (index >= 0) "기억 고치기" else "기억 추가")
-            .setView(pad(e))
-            .setPositiveButton("저장") { _, _ ->
+        sheet(if (index >= 0) "기억 고치기" else "기억 추가") { box, d ->
+            val e = field(if (index >= 0) store.memory[index] else "", "예: 나는 무인항공기학과 1학년이야", 2)
+            box.addView(e)
+            val save = pill("저장", true) {
                 val t = e.text.toString().trim()
                 if (t.isNotEmpty()) {
                     if (index >= 0) store.memory[index] = t else store.memory.add(t)
                     store.saveMemory(); updateStatus()
                 }
-                memoryManager()
+                d.dismiss(); memoryManager()
             }
-            .apply {
-                if (index >= 0) setNeutralButton("지우기") { _, _ ->
-                    store.memory.removeAt(index); store.saveMemory(); updateStatus(); memoryManager()
-                }
-            }
-            .setNegativeButton("취소") { _, _ -> memoryManager() }
-            .show()
+            val row = if (index >= 0) buttonsRow(
+                pill("지우기", false) { store.memory.removeAt(index); store.saveMemory(); updateStatus(); d.dismiss(); memoryManager() }
+                    .apply { setTextColor(RED) },
+                save,
+            ) else buttonsRow(save)
+            box.addView(row, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { topMargin = dp(16) })
+        }
     }
 
-    // ───────────────────────── 스킬 관리 ─────────────────────────
+    // ═════════════════════════ 스킬 관리 ═════════════════════════
 
     private fun skillManager() {
-        val items = store.skills.map { "/${it.name.replace(" ", "")}  ·  ${it.whenToUse}" }.toTypedArray()
-        AlertDialog.Builder(this)
-            .setTitle("스킬 (${items.size}개)")
-            .apply {
-                if (items.isEmpty()) setMessage("아직 스킬이 없어요. '추가'를 눌러 만들어요.")
-                else setItems(items) { _, i -> editSkill(i) }
+        sheet("스킬") { box, d ->
+            box.addView(text("정해 둔 방식대로 나오가 일하게 해요.\n채팅에 /이름 으로 한 번 쓰거나, 대화방 메뉴에서 계속 켜 둘 수 있어요.", 14f, SUB, line = 1.4f))
+            if (store.skills.isEmpty()) box.addRow(text("아직 스킬이 없어요.", 15f, SUB).apply { setPadding(0, dp(12), 0, dp(4)) })
+            store.skills.forEachIndexed { i, s ->
+                box.addRow(sheetRow("/" + s.name.replace(" ", ""), s.whenToUse.ifEmpty { null }, R.drawable.ic_skill) { d.dismiss(); editSkill(i) })
             }
-            .setPositiveButton("추가") { _, _ -> editSkill(-1) }
-            .setNegativeButton("닫기", null)
-            .show()
+            box.addView(pill("스킬 만들기", true) { d.dismiss(); editSkill(-1) },
+                LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { topMargin = dp(18) })
+        }
     }
 
     private fun editSkill(index: Int) {
         val sk = if (index >= 0) store.skills[index] else null
-        val name = dialogInput(sk?.name ?: "", "이름 (예: 요약)")
-        val whenUse = dialogInput(sk?.whenToUse ?: "", "언제 쓰는지 (예: 긴 글을 정리할 때)")
-        val ins = dialogInput(sk?.instructions ?: "", "나오가 따를 지시문", lines = 5)
-        val box = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            setPadding(dp(20), dp(8), dp(20), 0)
-            addView(TextView(this@MainActivity).apply {
-                text = "채팅에서 /이름 으로 한 번만 쓰거나, 대화방 ⋯ 메뉴에서 그 방에 계속 켜 둘 수 있어요."
-                textSize = 13f; setTextColor(SUB)
-            })
-            listOf(name, whenUse, ins).forEach { v ->
-                addView(v, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { topMargin = dp(10) })
+        sheet(if (sk != null) "스킬 고치기" else "스킬 만들기") { box, d ->
+            val name = field(sk?.name ?: "", "이름 (예: 요약)")
+            val whenUse = field(sk?.whenToUse ?: "", "언제 쓰는지 (예: 긴 글을 정리할 때)")
+            val ins = field(sk?.instructions ?: "", "나오가 따를 지시문", 5)
+            listOf(
+                "이름" to name, "언제 쓰는지" to whenUse, "지시문" to ins,
+            ).forEach { (label, v) ->
+                box.addView(text(label, 13f, SUB, fSemi), LinearLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT).apply { topMargin = dp(10); bottomMargin = dp(6) })
+                box.addView(v, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
             }
-        }
-        AlertDialog.Builder(this)
-            .setTitle(if (sk != null) "스킬 고치기" else "스킬 만들기")
-            .setView(ScrollView(this).apply { addView(box) })
-            .setPositiveButton("저장") { _, _ ->
+            val save = pill("저장", true) {
                 val n = name.text.toString().trim()
                 val i = ins.text.toString().trim()
-                if (n.isEmpty() || i.isEmpty()) { toast("이름과 지시문은 꼭 써 주세요"); editSkill(index); return@setPositiveButton }
+                if (n.isEmpty() || i.isEmpty()) { toast("이름과 지시문은 꼭 써 주세요"); return@pill }
                 if (sk != null) { sk.name = n; sk.whenToUse = whenUse.text.toString().trim(); sk.instructions = i }
                 else store.skills.add(Store.Skill(store.newSkillId(), n, whenUse.text.toString().trim(), i))
-                store.saveSkills(); updateStatus(); skillManager()
+                store.saveSkills(); updateStatus(); d.dismiss(); skillManager()
             }
-            .apply {
-                if (sk != null) setNeutralButton("지우기") { _, _ ->
+            val row = if (sk != null) buttonsRow(
+                pill("지우기", false) {
                     store.skills.removeAt(index); store.saveSkills()
                     store.rooms.forEach { r -> if (r.skills.remove(sk.id)) store.saveRoom(r) }
-                    updateStatus(); skillManager()
-                }
-            }
-            .setNegativeButton("취소") { _, _ -> skillManager() }
-            .show()
-    }
-
-    private fun dialogInput(value: String, hintText: String, lines: Int = 1) = EditText(this).apply {
-        setText(value)
-        hint = hintText
-        textSize = 15f
-        if (lines > 1) {
-            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_MULTI_LINE
-            minLines = lines
-            gravity = Gravity.TOP or Gravity.START
+                    updateStatus(); d.dismiss(); skillManager()
+                }.apply { setTextColor(RED) },
+                save,
+            ) else buttonsRow(save)
+            box.addView(row, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { topMargin = dp(18) })
         }
     }
 
-    private fun pad(v: View) = FrameLayout(this).apply {
-        setPadding(dp(20), dp(8), dp(20), 0)
-        addView(v)
-    }
-
-    // ───────────────────────── 왼쪽 대화 목록 ─────────────────────────
+    // ═════════════════════════ 왼쪽 대화 목록 ═════════════════════════
 
     private fun openPanel() {
         if (panel != null) return
         hideKeyboard()
         val scrim = FrameLayout(this).apply {
-            setBackgroundColor(Color.parseColor("#66000000"))
+            setBackgroundColor(Color.parseColor("#59000000"))
             setOnClickListener { closePanel() }
         }
+        val w = (resources.displayMetrics.widthPixels * 0.82).toInt().coerceAtMost(dp(380))
         val side = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setBackgroundColor(BG)
+            background = GradientDrawable().apply {
+                setColor(SURFACE)
+                val r = dp(26).toFloat()
+                cornerRadii = floatArrayOf(0f, 0f, r, r, r, r, 0f, 0f)
+            }
             isClickable = true
-            setPadding(0, dp(12), 0, dp(8))
+            elevation = dp(16).toFloat()
+            // 패널은 위 여백(상태바)을 직접 챙긴다
+            setPadding(dp(12), dp(16), dp(12), dp(12))
         }
-        scrim.addView(side, FrameLayout.LayoutParams((resources.displayMetrics.widthPixels * 0.8).toInt().coerceAtMost(dp(380)), MATCH_PARENT))
+        scrim.addView(side, FrameLayout.LayoutParams(w, MATCH_PARENT))
         frame.addView(scrim, FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT))
         panel = scrim
         fillPanel(side)
+        // 왼쪽에서 미끄러져 들어오기
+        scrim.alpha = 0f
+        scrim.animate().alpha(1f).setDuration(180).start()
+        side.translationX = -w.toFloat()
+        side.animate().translationX(0f).setDuration(260).setInterpolator(DecelerateInterpolator(1.6f)).start()
         if (Build.VERSION.SDK_INT >= 33) {
             backCallback = OnBackInvokedCallback { closePanel() }.also {
                 onBackInvokedDispatcher.registerOnBackInvokedCallback(OnBackInvokedDispatcher.PRIORITY_DEFAULT, it)
@@ -973,55 +1224,76 @@ class MainActivity : Activity() {
 
     private fun closePanel() {
         val p = panel ?: return
-        frame.removeView(p)
         panel = null
+        val side = p.getChildAt(0)
+        side.animate().translationX(-side.width.toFloat()).setDuration(200).start()
+        p.animate().alpha(0f).setDuration(200).withEndAction { frame.removeView(p) }.start()
         if (Build.VERSION.SDK_INT >= 33) backCallback?.let { onBackInvokedDispatcher.unregisterOnBackInvokedCallback(it) }
         backCallback = null
     }
 
     private fun refreshPanel() {
-        val p = panel as? FrameLayout ?: return
+        val p = panel ?: return
         val side = p.getChildAt(0) as LinearLayout
         side.removeAllViews()
         fillPanel(side)
     }
 
-    private fun panelRow(text: String, sub: String? = null, active: Boolean = false, onClick: () -> Unit,
-                         onLong: (() -> Unit)? = null) = LinearLayout(this).apply {
-        orientation = LinearLayout.VERTICAL
-        setPadding(dp(20), dp(12), dp(16), dp(12))
-        if (active) background = rounded(LIGHT_BLUE, 12)
-        addView(TextView(this@MainActivity).apply {
-            this.text = text; textSize = 15f; setTextColor(if (active) BLUE else TEXT); maxLines = 1
-            ellipsize = android.text.TextUtils.TruncateAt.END
-            if (active) typeface = Typeface.DEFAULT_BOLD
-        })
-        if (sub != null) addView(TextView(this@MainActivity).apply { this.text = sub; textSize = 12f; setTextColor(SUB) })
-        setOnClickListener { onClick() }
-        if (onLong != null) setOnLongClickListener { onLong(); true }
-    }
-
     private fun fillPanel(side: LinearLayout) {
-        side.addView(TextView(this).apply {
-            text = "대화 목록"; textSize = 20f; setTextColor(BLUE); typeface = Typeface.DEFAULT_BOLD
-            setPadding(dp(20), dp(8), dp(20), dp(8))
-        })
-        side.addView(panelRow("+ 새 대화", onClick = { onNewRoom() }))
-        val list = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(8), 0, dp(8), 0) }
-        store.sortedRooms().forEach { r ->
-            val sub = Store.fmt(r.updated) + " · " + r.messages.size + "개"
-            list.addView(panelRow(r.title, sub, r.id == store.currentId, { openRoom(r) }, { roomMenu(r) }),
-                LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
+        // 머리: 로고 + 나오
+        val head = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL
+            setPadding(dp(8), dp(4), dp(8), dp(16))
         }
-        side.addView(ScrollView(this).apply { addView(list) }, LinearLayout.LayoutParams(MATCH_PARENT, 0, 1f))
-        side.addView(View(this).apply { setBackgroundColor(Color.parseColor("#E6E8EB")) },
-            LinearLayout.LayoutParams(MATCH_PARENT, dp(1)))
-        side.addView(panelRow("기억 관리", "나오가 모든 대화에서 아는 것 · ${store.memory.size}개", onClick = { memoryManager() }))
-        side.addView(panelRow("스킬 관리", "정해 둔 방식대로 일하기 · ${store.skills.size}개", onClick = { skillManager() }))
-        side.addView(panelRow("모든 대화 파일로 저장", onClick = { saveFile("나오-전체대화.md", REQ_SAVE_ALL) }))
-        side.addView(TextView(this).apply {
-            text = "대화를 길게 누르면 이름 바꾸기, 내보내기, 지우기"; textSize = 11f; setTextColor(SUB)
-            setPadding(dp(20), dp(6), dp(20), 0)
-        })
+        head.addView(logo(dp(30)))
+        head.addView(text("나오", 22f, TEXT, fBold), LinearLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT).apply { leftMargin = dp(10) })
+        side.addView(head)
+
+        // 새 대화 버튼 (흰 카드)
+        side.addView(LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL
+            background = rounded(BG, 16)
+            setPadding(dp(14), dp(13), dp(14), dp(13))
+            addView(icon(R.drawable.ic_new_chat, BLUE, 20))
+            addView(text("새 대화", 16f, BLUE, fSemi), LinearLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT).apply { leftMargin = dp(10) })
+            pressable { onNewRoom() }
+        }, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
+
+        side.addView(text("최근 대화", 12f, SUB, fSemi).apply { setPadding(dp(8), dp(22), 0, dp(6)) })
+        val list = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        store.sortedRooms().forEach { r ->
+            val active = r.id == store.currentId
+            val row = LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL
+                setPadding(dp(12), dp(11), dp(12), dp(11))
+                if (active) background = rounded(BG, 14)
+                addView(text(r.title, 15f, if (active) BLUE else TEXT, if (active) fSemi else fRegular).apply {
+                    maxLines = 1; ellipsize = TextUtils.TruncateAt.END
+                })
+                addView(text(Store.fmt(r.updated) + " · " + r.messages.size + "개", 11f, SUB),
+                    LinearLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT).apply { topMargin = dp(3) })
+                pressable { openRoom(r) }
+                setOnLongClickListener { roomMenu(r); true }
+            }
+            list.addView(row, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { topMargin = dp(2) })
+        }
+        side.addView(ScrollView(this).apply { isVerticalScrollBarEnabled = false; addView(list) },
+            LinearLayout.LayoutParams(MATCH_PARENT, 0, 1f))
+
+        // 아래: 기억, 스킬, 모두 저장
+        val foot = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(0, dp(10), 0, 0) }
+        fun footRow(res: Int, label: String, count: String?, onClick: () -> Unit) = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL
+            setPadding(dp(12), dp(12), dp(12), dp(12))
+            addView(icon(res, TEXT, 20))
+            addView(text(label, 15f, TEXT, fSemi), LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f).apply { leftMargin = dp(12) })
+            if (count != null) addView(text(count, 13f, SUB))
+            pressable(onClick)
+        }
+        foot.addView(footRow(R.drawable.ic_memory, "기억", store.memory.size.toString()) { memoryManager() })
+        foot.addView(footRow(R.drawable.ic_skill, "스킬", store.skills.size.toString()) { skillManager() })
+        foot.addView(footRow(R.drawable.ic_export, "모든 대화 파일로 저장", null) { saveFile("나오-전체대화.md", REQ_SAVE_ALL) })
+        foot.addView(text("대화를 길게 누르면 이름 바꾸기, 내보내기, 지우기", 11f, SUB).apply { setPadding(dp(12), dp(6), dp(12), 0) })
+        side.addView(foot)
     }
 }

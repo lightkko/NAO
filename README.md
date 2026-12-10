@@ -22,4 +22,7 @@ main에 올리면 GitHub Actions가 APK를 만들어 Releases에 올림. 서명 
 6. 안전 장치
 7. 컴퓨터 연결
 
+## 글꼴
+앱 글꼴은 프리텐다드(Pretendard, SIL Open Font License 1.1). 라이선스: app/src/main/assets/fonts/Pretendard-LICENSE.txt
+
 Claude(AI)가 작성함
