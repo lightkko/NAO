@@ -472,6 +472,10 @@ class MainActivity : Activity() {
     override fun onResume() {
         super.onResume()
         prefs.edit().putBoolean("inFront", true).apply()
+        // 알림의 '끄기'로 두뇌를 내려놨다가 돌아온 경우: 다시 깨운다
+        if (::topBar.isInitialized && topBar.visibility == View.VISIBLE && modelReady() &&
+            (NaoBrain.state == NaoBrain.State.EMPTY)) startBrain()
+        if (::topBar.isInitialized) updateStatus()
     }
 
     override fun onPause() {
@@ -634,7 +638,18 @@ class MainActivity : Activity() {
         )
     }
 
+    /** 앱을 나가도 두뇌가 꺼지지 않게 알림 서비스를 켠다 */
+    private fun keepAwake() {
+        if (Build.VERSION.SDK_INT >= 33 && checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS) != android.content.pm.PackageManager.PERMISSION_GRANTED
+            && !prefs.getBoolean("askedNoti", false)) {
+            prefs.edit().putBoolean("askedNoti", true).apply()
+            requestPermissions(arrayOf(android.Manifest.permission.POST_NOTIFICATIONS), 21)
+        }
+        try { startForegroundService(Intent(this, NaoService::class.java)) } catch (_: Throwable) {}
+    }
+
     private fun startBrain() {
+        keepAwake()
         // 깨우는 중에 앱이 통째로 꺼지면 다음 실행 때 알 수 있게 표시해 둔다
         prefs.edit().putBoolean("brainLoading", true).commit()
         updateStatus()
@@ -859,6 +874,8 @@ class MainActivity : Activity() {
         wrap.addView(proc, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
         val content = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; tag = "content" }
         wrap.addView(content, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { topMargin = dp(2) })
+        val extra = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; tag = "extra" }
+        wrap.addView(extra, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
         chatList.addView(wrap, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { topMargin = dp(20) })
         if (animate) fadeIn(wrap)
         return wrap
@@ -1386,7 +1403,7 @@ return JSON.stringify({title:document.title||'',url:location.href,items:out,text
             background = rounded(BG, 20, LINE)
             elevation = dp(12).toFloat()
             clipToOutline = true
-            visibility = View.GONE
+            visibility = View.INVISIBLE
         }
         val head = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL
@@ -1464,7 +1481,7 @@ return JSON.stringify({title:document.title||'',url:location.href,items:out,text
     }
 
     private fun hideBrowser() {
-        browserPanel.visibility = View.GONE
+        browserPanel.visibility = View.INVISIBLE
         hideKeyboard()
         android.webkit.CookieManager.getInstance().flush()
         if (Build.VERSION.SDK_INT >= 33) browserBack?.let { onBackInvokedDispatcher.unregisterOnBackInvokedCallback(it) }
@@ -1481,26 +1498,139 @@ return JSON.stringify({title:document.title||'',url:location.href,items:out,text
     }
 
     /** 사람이 해야 하는 일(비밀번호 등)을 사용자에게 넘긴다. 다 하면 then() */
-    private fun handoff(what: String, then: () -> Unit) {
+    private fun handoff(what: String, box: LinearLayout, then: () -> Unit) {
         handoffText.text = "나오: $what\n브라우저에서 직접 하고 '다 했어'를 눌러 줘."
         handoffBtn.text = "다 했어"
         handoffAction = { resumeFromHandoff() }
         handoffBar.visibility = View.VISIBLE
         handoffContinue = then
-        showBrowser()
-        setBrowserBig(true)
-        browserPanel.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
-        toast("나오가 부탁할 게 있어요")
         browserTitle.text = "너를 기다리는 중"
+        sendBtn.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
+        // 페이지에 아이디·비밀번호 칸이 있는지 보고, 있으면 채팅에 입력 카드를 띄운다 (피클처럼)
+        val wv = webView
+        if (wv == null) { showAskCard(box, what, false, false, ""); return }
+        wv.evaluateJavascript(loginFieldsJs) { res ->
+            val o = try { org.json.JSONObject(org.json.JSONTokener(res).nextValue() as String) } catch (_: Throwable) { null }
+            showAskCard(box, what, o?.optBoolean("u") == true, o?.optBoolean("p") == true, o?.optString("host") ?: "")
+        }
+    }
+
+    private var askCard: View? = null
+
+    /** 페이지에서 로그인 칸(아이디, 비밀번호)을 찾아 표시해 둔다 */
+    private val loginFieldsJs = """(function(){
+function vis(e){var r=e.getBoundingClientRect();var s=getComputedStyle(e);return r.width>1&&r.height>1&&s.visibility!='hidden'&&s.display!='none';}
+document.querySelectorAll('[data-nao-login]').forEach(function(e){e.removeAttribute('data-nao-login')});
+var pw=[].slice.call(document.querySelectorAll('input[type=password]')).filter(vis)[0]||null;
+var cand=[].slice.call(document.querySelectorAll('input[type=email],input[type=text],input[type=tel],input:not([type])')).filter(vis);
+var user=null;
+if(pw){for(var i=0;i<cand.length;i++){if((!pw.form||cand[i].form==pw.form)&&(cand[i].compareDocumentPosition(pw)&4))user=cand[i];}}
+else{user=cand.filter(function(e){var a=((e.name||'')+(e.id||'')+(e.type||'')+(e.autocomplete||'')+(e.placeholder||'')+(e.getAttribute('aria-label')||'')).toLowerCase();return /id|user|mail|login|phone|아이디|이메일|전화/.test(a);})[0]||null;}
+if(user)user.setAttribute('data-nao-login','u');if(pw)pw.setAttribute('data-nao-login','p');
+return JSON.stringify({u:!!user,p:!!pw,host:location.host});})()"""
+
+    /** 채팅 안 부탁 카드. 로그인 칸이 있으면 아이디·비밀번호를 여기서 받아 페이지 칸에 바로 넣는다 (나오 두뇌는 내용을 못 봄) */
+    private fun showAskCard(box: LinearLayout, what: String, hasUser: Boolean, hasPw: Boolean, host: String) {
+        val extra = box.findViewWithTag<LinearLayout>("extra") ?: return
+        removeAskCard()
+        val card = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            background = rounded(CARD, 16, LINE)
+            setPadding(dp(16), dp(14), dp(16), dp(14))
+            descendantFocusability = ViewGroup.FOCUS_AFTER_DESCENDANTS
+        }
+        val login = hasUser || hasPw
+        card.addView(text(if (login) "로그인 정보가 필요해" else "나오가 부탁할 게 있어", 15f, TEXT, fBold))
+        card.addView(text(what + if (host.isNotEmpty()) "\n$host" else "", 13f, SUB, line = 1.35f),
+            LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { topMargin = dp(4) })
+        var idField: EditText? = null
+        var pwField: EditText? = null
+        if (hasUser) {
+            idField = field("", "아이디 또는 이메일").apply {
+                inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_EMAIL_ADDRESS
+                typeface = fRegular
+                setOnClickListener { requestFocus(); (getSystemService(INPUT_METHOD_SERVICE) as android.view.inputmethod.InputMethodManager).showSoftInput(this, 0) }
+            }
+            card.addView(idField, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { topMargin = dp(10) })
+        }
+        if (hasPw) {
+            pwField = field("", "비밀번호").apply {
+                inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD
+                typeface = fRegular
+                setOnClickListener { requestFocus(); (getSystemService(INPUT_METHOD_SERVICE) as android.view.inputmethod.InputMethodManager).showSoftInput(this, 0) }
+            }
+            card.addView(pwField, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { topMargin = dp(8) })
+        }
+        if (login) card.addView(text("입력한 내용은 나오 두뇌에게 보이지 않고 저장도 안 돼. 이 사이트 칸에 바로 들어가.", 12f, SUB, line = 1.35f),
+            LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { topMargin = dp(8) })
+        val openBtn = pill("브라우저에서 직접", false) { showBrowser(); setBrowserBig(true) }
+        val okBtn = if (login) pill("넣고 계속", true) {
+            val u = idField?.text?.toString()
+            val p = pwField?.text?.toString()
+            idField?.setText(""); pwField?.setText("")
+            hideKeyboard()
+            fillLogin(u, p)
+            procOf(box).add("로그인 정보 넣음 (나오는 내용을 몰라)")
+            ui.postDelayed({ resumeFromHandoff() }, 300)
+        } else pill("다 했어", true) { resumeFromHandoff() }
+        card.addView(buttonsRow(openBtn, okBtn), LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { topMargin = dp(12) })
+        card.addView(text("그만하기", 13f, SUB, fSemi).apply {
+            gravity = Gravity.CENTER; setPadding(0, dp(10), 0, 0)
+            pressable { stopAgent() }
+        }, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
+        extra.addView(card, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { topMargin = dp(8) })
+        askCard = card
+        // 대화 목록은 평소 칸 누르기를 막아 두는데(입력창 초점 보호), 카드가 있는 동안만 풀어 준다
+        chatList.descendantFocusability = ViewGroup.FOCUS_AFTER_DESCENDANTS
+        chatScroll.descendantFocusability = ViewGroup.FOCUS_AFTER_DESCENDANTS
+        fadeIn(card)
+        scrollToBottom()
+        (idField ?: pwField)?.let { f -> f.postDelayed({ f.requestFocus() }, 250) }
+    }
+
+    private fun removeAskCard() {
+        askCard?.let { (it.parent as? ViewGroup)?.removeView(it) }
+        askCard = null
+        chatList.descendantFocusability = ViewGroup.FOCUS_BLOCK_DESCENDANTS
+        chatScroll.descendantFocusability = ViewGroup.FOCUS_BLOCK_DESCENDANTS
+    }
+
+    /** 받은 아이디·비밀번호를 페이지 칸에 넣고 로그인(다음) 버튼을 누른다 */
+    private fun fillLogin(u: String?, p: String?) {
+        val q = { s: String? -> if (s.isNullOrEmpty()) "null" else org.json.JSONObject.quote(s) }
+        val js = """(function(u,p){function put(e,v){if(!e||v==null)return;e.focus();var d=Object.getOwnPropertyDescriptor(Object.getPrototypeOf(e),'value');if(d&&d.set)d.set.call(e,v);else e.value=v;e.dispatchEvent(new Event('input',{bubbles:true}));e.dispatchEvent(new Event('change',{bubbles:true}));}
+var ue=document.querySelector('[data-nao-login=u]'),pe=document.querySelector('[data-nao-login=p]');put(ue,u);put(pe,p);
+var t=pe||ue;if(!t)return 'no';var f=t.form;
+var btn=f?f.querySelector('button[type=submit],input[type=submit]'):null;
+if(!btn){btn=[].slice.call(document.querySelectorAll('button,[role=button],input[type=submit]')).filter(function(b){return /로그인|다음|next|sign in|log in|확인/i.test(b.innerText||b.value||'')})[0];}
+if(btn){btn.click();return 'click';}if(f){if(f.requestSubmit)f.requestSubmit();else f.submit();return 'submit';}
+t.dispatchEvent(new KeyboardEvent('keydown',{key:'Enter',keyCode:13,bubbles:true}));return 'enter';})(${q(u)},${q(p)})"""
+        webView?.evaluateJavascript(js, null)
+    }
+
+    /** 답 아래 '브라우저 보기' 칩 (누르면 열고 닫기) */
+    private fun addBrowserChip(box: LinearLayout, live: Boolean) {
+        val extra = box.findViewWithTag<LinearLayout>("extra") ?: return
+        if (extra.findViewWithTag<View>("browserChip") != null) return
+        extra.addView(LinearLayout(this).apply {
+            tag = "browserChip"
+            orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL
+            background = rounded(SURFACE, 12)
+            setPadding(dp(12), dp(8), dp(12), dp(8))
+            addView(icon(R.drawable.ic_globe, BLUE, 16))
+            addView(text(if (live) "브라우저 보기 · 나오가 쓰는 중" else "브라우저 보기", 13f, BLUE, fSemi),
+                LinearLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT).apply { leftMargin = dp(6) })
+            pressable { if (browserPanel.visibility == View.VISIBLE) hideBrowser() else { showBrowser(); setBrowserBig(true) } }
+        }, LinearLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT).apply { topMargin = dp(6) })
     }
 
     private fun resumeFromHandoff() {
         val next = handoffContinue ?: return
         handoffContinue = null
         handoffBar.visibility = View.GONE
+        removeAskCard()
         hideKeyboard()
         android.webkit.CookieManager.getInstance().flush()
-        setBrowserBig(false)
         next()
     }
 
@@ -1513,8 +1643,8 @@ return JSON.stringify({title:document.title||'',url:location.href,items:out,text
             handoffBar.visibility = View.GONE
             try { startActivity(Intent(Intent.ACTION_VIEW, android.net.Uri.parse(url))) } catch (_: Throwable) { toast("열 수 있는 브라우저가 없어요") }
         }
-        showBrowser()
         handoffBar.visibility = View.VISIBLE
+        toast("구글이 앱 안 로그인을 막았어요. '브라우저 보기'에서 크롬으로 열 수 있어요")
     }
 
     /** 브라우저 일 멈추기 (기다리는 중이어도 바로 멈춤) */
@@ -1571,8 +1701,8 @@ return JSON.stringify({title:document.title||'',url:location.href,items:out,text
         agentRunning = true; agentStop = false
         refreshButtons()
         hideKeyboard()
-        showBrowser()
         ensureWebView()
+        addBrowserChip(box, live = true)
         browserTitle.text = "나오가 브라우저 쓰는 중 · 0/$AGENT_MAX_STEPS"
         proc.status("브라우저 사용 중")
         proc.add("브라우저 목표: $goal")
@@ -1650,7 +1780,7 @@ return JSON.stringify({title:document.title||'',url:location.href,items:out,text
         fun askUser(what: String) {
             proc.add("${n}단계: 너에게 부탁함 — $what")
             proc.status("너를 기다리는 중")
-            handoff(what) {
+            handoff(what, box) {
                 done.add("사용자가 직접 함: $what")
                 proc.add("너가 끝냄")
                 waitLoad { agentStep(goal, n + 1, done, box, 0) }
@@ -1725,7 +1855,7 @@ return JSON.stringify({title:document.title||'',url:location.href,items:out,text
         agentRunning = false; agentStop = false
         handoffContinue = null
         handoffBar.visibility = View.GONE
-        setBrowserBig(false)
+        removeAskCard()
         android.webkit.CookieManager.getInstance().flush()
         val url = webView?.url?.takeIf { it.startsWith("http") }
         proc.add(if (finished) "브라우저 일 끝 (${done.size}단계)" else "브라우저 일 중단 (${done.size}단계)")
@@ -1734,16 +1864,9 @@ return JSON.stringify({title:document.title||'',url:location.href,items:out,text
         val finalText = result + (if (url != null) "\n\n마지막으로 본 페이지\n$url" else "")
         renderAnswer(box, finalText, done = true)
         store.addMessage(store.current, Store.Msg(false, finalText, steps = proc.steps.toList()))
-        // 다시 볼 수 있게 답 아래에 '브라우저 보기'
-        box.findViewWithTag<LinearLayout>("content").addView(LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL
-            background = rounded(SURFACE, 12)
-            setPadding(dp(12), dp(8), dp(12), dp(8))
-            addView(icon(R.drawable.ic_globe, BLUE, 16))
-            addView(text("브라우저 보기", 13f, BLUE, fSemi), LinearLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT).apply { leftMargin = dp(6) })
-            pressable { if (browserPanel.visibility == View.VISIBLE) hideBrowser() else { showBrowser(); setBrowserBig(true) } }
-        }, LinearLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT).apply { topMargin = dp(6) })
-        ui.postDelayed({ if (!agentRunning && handoffContinue == null) hideBrowser() }, 2500)
+        // 다시 볼 수 있게 답 아래에 '브라우저 보기' (이미 있으면 문구만 바꿈)
+        box.findViewWithTag<LinearLayout>("extra")?.findViewWithTag<View>("browserChip")?.let { (it.parent as ViewGroup).removeView(it) }
+        addBrowserChip(box, live = false)
         scrollToBottom()
         refreshButtons()
     }
