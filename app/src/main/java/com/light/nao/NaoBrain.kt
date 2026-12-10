@@ -29,7 +29,10 @@ object NaoBrain {
 - 한국어로만 답하고, 다른 나라 글자를 섞지 않는다.
 - 이모지는 쓰지 않는다.
 - 모르는 건 모른다고 하고, 지어내지 않는다.
-- 보통은 1~3문장으로 짧게 답한다. 자세히 해 달라고 할 때만 길게 답한다.
+- 그냥 대화할 때는 1~3문장으로 짧게 답한다.
+- 코드, 목록, 표, 설명을 달라고 하면 "짜줄게", "보여줄게" 같은 예고만 하지 말고 그 대답 안에서 바로 전부 보여준다. 이때는 길어도 된다.
+- 코드는 ```언어 이름 으로 시작하고 ``` 로 끝나는 코드 상자 안에 쓴다.
+- 대화를 정리할 때 '너'는 사용자, '나'는 나오 자신이다. 누가 한 말인지 바꾸지 않는다.
 - 사용자가 말 끝에 붙이는 '야', '아'는 말투일 뿐 이름이 아니다.
 
 [대화 예시]
@@ -40,7 +43,14 @@ object NaoBrain {
 사용자: 누가 만들었어?
 나오: 너가 직접 만든 AI야.
 사용자: 말투 좀 딱딱하네
-나오: 아 그랬어? 더 편하게 말할게."""
+나오: 아 그랬어? 더 편하게 말할게.
+사용자: 파이썬으로 덧셈 함수
+나오: 여기 있어.
+```python
+def add(a, b):
+    return a + b
+```
+"""
 
     enum class State { EMPTY, LOADING, READY, ERROR }
 
@@ -56,13 +66,15 @@ object NaoBrain {
     private var engine: Engine? = null
     private var conversation: Conversation? = null
     private val worker = Executors.newSingleThreadExecutor()
+    private val waiters = mutableListOf<(Boolean) -> Unit>()
 
     /** 두뇌를 깨운다. GPU로 먼저 시도하고, 안 되면 CPU로 돌린다. */
-    fun load(context: Context, modelPath: String, onDone: (Boolean) -> Unit) {
+    fun load(context: Context, modelPath: String, history: List<ChatStore.Msg>, onDone: (Boolean) -> Unit) {
         if (state == State.READY) { onDone(true); return }
-        if (state == State.LOADING) return
+        synchronized(waiters) { waiters.add(onDone) }
+        if (state == State.LOADING) return  // 이미 깨우는 중이면 끝날 때 같이 알려 준다
         state = State.LOADING
-        val cacheDir = context.cacheDir.path
+        val cacheDir = java.io.File(context.filesDir, "gpu_cache").apply { mkdirs() }.path
         worker.execute {
             val tries = listOf<Pair<String, () -> Backend>>(
                 "GPU" to { Backend.GPU() },
@@ -75,14 +87,14 @@ object NaoBrain {
                         EngineConfig(
                             modelPath = modelPath,
                             backend = makeBackend(),
-                            maxNumTokens = 4096,
+                            maxNumTokens = 8192,
                             cacheDir = cacheDir,
                         )
                     )
                     e.initialize()
                     engine = e
                     backendName = name
-                    conversation = e.createConversation(newConfig())
+                    conversation = try { e.createConversation(newConfig(history)) } catch (_: Throwable) { e.createConversation(newConfig()) }
                     ok = true
                     break
                 } catch (t: Throwable) {
@@ -90,12 +102,15 @@ object NaoBrain {
                 }
             }
             state = if (ok) State.READY else State.ERROR
-            onDone(ok)
+            val list = synchronized(waiters) { waiters.toList().also { waiters.clear() } }
+            list.forEach { it(ok) }
         }
     }
 
-    private fun newConfig() = ConversationConfig(
+    private fun newConfig(history: List<ChatStore.Msg> = emptyList()) = ConversationConfig(
         systemInstruction = Contents.of(SYSTEM_PROMPT),
+        // 저장된 예전 대화를 두뇌에게 다시 들려준다 (앱을 나갔다 와도 이어서 대화)
+        initialMessages = history.map { if (it.fromUser) Message.user(it.text) else Message.model(it.text) },
         // 무작위성(온도)을 낮춰서 엉뚱한 단어가 덜 나오게 한다.
         samplerConfig = SamplerConfig(topK = 40, topP = 0.9, temperature = 0.4),
     )
@@ -127,6 +142,18 @@ object NaoBrain {
                 busy = false
                 whenError(t.message ?: "알 수 없는 오류")
             }
+        }
+    }
+
+    /** 대화가 너무 길어지는 등 문제가 생겼을 때, 최근 대화만 들고 대화를 새로 연다. */
+    fun rebuild(history: List<ChatStore.Msg>, onDone: () -> Unit) {
+        worker.execute {
+            try { conversation?.close() } catch (_: Throwable) {}
+            conversation = try { engine?.createConversation(newConfig(history)) } catch (_: Throwable) {
+                engine?.createConversation(newConfig())
+            }
+            busy = false
+            onDone()
         }
     }
 
