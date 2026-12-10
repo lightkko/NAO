@@ -1369,6 +1369,7 @@ class MainActivity : Activity() {
 - 검색이 필요하면 열기: https://m.search.naver.com/search.naver?query=검색어 처럼 연다. 구글이 필요하면 열기: https://www.google.com/search?q=검색어
 - 로그인 주소: 네이버는 열기: https://nid.naver.com/nidlogin.login , 구글은 열기: https://accounts.google.com
 - 로그인할 때 아이디가 목표에 없으면 아이디와 비밀번호 모두 직접: 으로 사용자에게 부탁한다. 이미 로그인된 화면이면 바로 끝: 으로 알린다.
+- 지금까지 한 일에 '로그인 완료'나 '로그인은 이미 끝났음'이 있으면 로그인을 다시 하지 않고 목표의 다음 일로 넘어간다.
 - 원하는 정보가 페이지 글에 이미 있으면 더 돌아다니지 말고 바로 끝: 으로 그 내용을 구체적으로 알려 준다.
 - 번호는 '누를 수 있는 것' 목록의 번호만 쓴다.
 - 로그인은 해도 된다. 이미 로그인돼 있으면 그대로 쓴다. 아이디는 목표에 적혀 있을 때만 입력한다.
@@ -1425,7 +1426,7 @@ return JSON.stringify({title:document.title||'',url:location.href,items:out,text
             setPadding(dp(8), dp(4), dp(10), dp(4))
             pressable {
                 android.webkit.CookieManager.getInstance().flush()
-                if (agentRunning) stopAgent() else hideBrowser()
+                hideBrowser()  // 창만 닫는다. 나오는 하던 일을 계속함
             }
         })
         browserPanel.addView(head)
@@ -1472,8 +1473,8 @@ return JSON.stringify({title:document.title||'',url:location.href,items:out,text
             browserBack = OnBackInvokedCallback {
                 val wv = webView
                 when {
-                    wv != null && wv.canGoBack() -> wv.goBack()
-                    agentRunning -> stopAgent()
+                    !agentRunning && wv != null && wv.canGoBack() -> wv.goBack()
+                    agentRunning -> hideBrowser()  // 나오가 쓰는 중이면 페이지를 건드리지 않고 창만 닫음
                     else -> hideBrowser()
                 }
             }.also { onBackInvokedDispatcher.registerOnBackInvokedCallback(OnBackInvokedDispatcher.PRIORITY_OVERLAY, it) }
@@ -1569,9 +1570,9 @@ return JSON.stringify({u:!!user,p:!!pw,host:location.host});})()"""
             val p = pwField?.text?.toString()
             idField?.setText(""); pwField?.setText("")
             hideKeyboard()
-            fillLogin(u, p)
             procOf(box).add("로그인 정보 넣음 (나오는 내용을 몰라)")
-            ui.postDelayed({ resumeFromHandoff() }, 300)
+            removeAskCard()
+            afterLoginSubmit(box, hasPw) { fillLogin(u, p) }
         } else pill("다 했어", true) { resumeFromHandoff() }
         card.addView(buttonsRow(openBtn, okBtn), LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { topMargin = dp(12) })
         card.addView(text("그만하기", 13f, SUB, fSemi).apply {
@@ -1593,6 +1594,59 @@ return JSON.stringify({u:!!user,p:!!pw,host:location.host});})()"""
         askCard = null
         chatList.descendantFocusability = ViewGroup.FOCUS_BLOCK_DESCENDANTS
         chatScroll.descendantFocusability = ViewGroup.FOCUS_BLOCK_DESCENDANTS
+    }
+
+    private var loginFails = 0
+    private var loginDone = false
+    /** 부탁이 끝났을 때 나오에게 남길 메모 (없으면 '사용자가 직접 함') */
+    private var handoffNote: String? = null
+
+    /** 로그인 정보를 넣은 뒤: 페이지가 넘어갈 때까지 기다렸다가 로그인이 됐는지 본다 */
+    private fun afterLoginSubmit(box: LinearLayout, hadPw: Boolean, fill: () -> Unit) {
+        val wv = webView ?: return resumeFromHandoff()
+        val before = wv.url
+        procOf(box).status("로그인 확인 중")
+        fill()
+        val start = System.currentTimeMillis()
+        val poll = object : Runnable {
+            override fun run() {
+                val waited = System.currentTimeMillis() - start
+                if (wv.url != before || waited > 7000) waitLoad { check() } else ui.postDelayed(this, 300)
+            }
+            fun check() {
+                wv.evaluateJavascript(loginFieldsJs) { res ->
+                    val o = try { org.json.JSONObject(org.json.JSONTokener(res).nextValue() as String) } catch (_: Throwable) { null }
+                    val u = o?.optBoolean("u") == true; val p = o?.optBoolean("p") == true
+                    when {
+                        // 로그인 칸이 사라짐 → 성공
+                        !u && !p -> {
+                            loginDone = true; loginFails = 0
+                            procOf(box).add("로그인 된 것 같아")
+                            handoffNote = "로그인 완료. 다시 로그인하지 말 것."
+                            resumeFromHandoff()
+                        }
+                        // 아이디만 넣었는데 이제 비밀번호 칸이 나옴 (구글 등) → 비밀번호 카드 바로
+                        !hadPw && p -> showAskCard(box, "이제 비밀번호를 넣어 줘.", false, true, o?.optString("host") ?: "")
+                        // 비밀번호까지 넣었는데 또 로그인 칸 → 실패
+                        else -> {
+                            loginFails++
+                            procOf(box).add("로그인이 안 된 것 같아 (${loginFails}번째)")
+                            wv.evaluateJavascript("(document.body?document.body.innerText:'').replace(/\\s+/g,' ').slice(0,1500)") { t ->
+                                val page = (try { org.json.JSONTokener(t).nextValue() as? String } catch (_: Throwable) { null }) ?: ""
+                                val hint = Regex("[^.!?\\n]*(비밀번호|아이디|자동입력|올바르지|잘못|확인해|다시|incorrect|wrong|try again|captcha)[^.!?\\n]*")
+                                    .find(page)?.value?.trim()?.take(80)
+                                if (loginFails >= 3) {
+                                    showAskCard(box, "로그인이 계속 안 돼. '브라우저에서 직접'으로 확인해 줘." + (hint?.let { "\n사이트 안내: $it" } ?: ""), false, false, o?.optString("host") ?: "")
+                                } else {
+                                    showAskCard(box, "로그인이 안 된 것 같아. 다시 넣어 줘." + (hint?.let { "\n사이트 안내: $it" } ?: ""), u, p, o?.optString("host") ?: "")
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        ui.postDelayed(poll, 400)
     }
 
     /** 받은 아이디·비밀번호를 페이지 칸에 넣고 로그인(다음) 버튼을 누른다 */
@@ -1699,6 +1753,7 @@ t.dispatchEvent(new KeyboardEvent('keydown',{key:'Enter',keyCode:13,bubbles:true
     private fun browserTask(goal: String, box: LinearLayout) {
         val proc = procOf(box)
         agentRunning = true; agentStop = false
+        loginFails = 0; loginDone = false; handoffNote = null
         refreshButtons()
         hideKeyboard()
         ensureWebView()
@@ -1780,10 +1835,21 @@ t.dispatchEvent(new KeyboardEvent('keydown',{key:'Enter',keyCode:13,bubbles:true
         fun askUser(what: String) {
             proc.add("${n}단계: 너에게 부탁함 — $what")
             proc.status("너를 기다리는 중")
+            // 이미 로그인했는데 또 로그인을 부탁하면: 부탁하지 않고 넘어간다
+            if (loginDone && Regex("로그인|아이디|비밀번호|login|password", RegexOption.IGNORE_CASE).containsMatchIn(what)) {
+                done.add("로그인은 이미 끝났음. 다시 로그인하지 말 것.")
+                proc.add("${n}단계: 이미 로그인해서 다시 묻지 않음")
+                agentStep(goal, n + 1, done, box, 0)
+                return
+            }
             handoff(what, box) {
-                done.add("사용자가 직접 함: $what")
+                val note = handoffNote; handoffNote = null
+                done.add(note ?: "사용자가 직접 함: $what")
                 proc.add("너가 끝냄")
-                waitLoad { agentStep(goal, n + 1, done, box, 0) }
+                // 그냥 '로그인해 줘'였으면 로그인됐을 때 바로 끝낸다
+                if (note != null && note.startsWith("로그인 완료") && Regex("^.{0,20}로그인\\s*(해|하|좀|부탁)?.{0,8}$").matches(goal.trim())) {
+                    agentFinish(box, "로그인했어! 이제 로그인된 상태로 내가 이 사이트를 쓸 수 있어.", done, finished = true)
+                } else waitLoad { agentStep(goal, n + 1, done, box, 0) }
             }
         }
         fun bad(why: String) {
