@@ -1057,7 +1057,18 @@ class MainActivity : Activity() {
     /** 나오가 답 끝에 붙이는 기억 표시: [기억+ 폴더: …] [기억~ 폴더: 예전 => 새] [기억- 폴더: …] */
     private val memTag = Regex("\\[\\s*기억\\s*([+~\\-])\\s*([^:\\]]*?)\\s*:\\s*([^\\]]+)\\]")
     /** 나오가 스스로 도구를 쓰겠다는 표시: [검색: …] [브라우저: …] */
-    private val toolTag = Regex("^\\s*\\[\\s*(검색|브라우저)\\s*:\\s*([^\\]]+)\\]")
+    private val toolTag = Regex("\\[\\s*(검색|브라우저)\\s*:\\s*([^\\]]+)\\]")
+
+    // 웹사이트에서 직접 해야 하는 말인지 앱이 먼저 판단한다 (작은 두뇌가 자주 놓쳐서)
+    private val siteWords = Regex("네이버|구글|유튜브|다음에서|daum|카카오|쿠팡|인스타|페이스북|트위터|지메일|나무위키|위키백과|당근|배민|무신사|11번가|지마켓|옥션|넷플릭스|깃허브|naver|google|youtube|gmail|github|instagram|[a-z0-9-]+\\.(com|net|org|kr|co\\.kr|io)\\b", RegexOption.IGNORE_CASE)
+    private val siteActions = Regex("에서|들어가|열어|접속|사이트|홈페이지|페이지|확인해|찾아|검색해|봐 ?줘|보여 ?줘|눌러|가입|주문|예약|메일")
+
+    /** 브라우저로 직접 해야 하는 일이면 true */
+    private fun needsBrowser(t: String): Boolean {
+        if (Regex("로그인|로그 인|sign ?in|log ?in", RegexOption.IGNORE_CASE).containsMatchIn(t)) return true
+        if (Regex("https?://|www\\.").containsMatchIn(t)) return true
+        return siteWords.containsMatchIn(t) && siteActions.containsMatchIn(t)
+    }
 
     /** 화면에 보일 글에서 표시들을 숨긴다 (쓰는 중인 반쪽 표시도) */
     private fun hideTags(s: String): String {
@@ -1114,7 +1125,11 @@ class MainActivity : Activity() {
             proc.add("참고: 기억 ${store.memoryCount()}개, 쓸 수 있는 스킬 ${store.skills.size}개")
         renderAnswer(box, "", waiting = true)
 
-        val run = { ask(toBrain, box, image) }
+        val goBrowser = image == null && needsBrowser(t)
+        val run = {
+            if (goBrowser) { proc.add("스스로 판단: 웹사이트에서 직접 해야 하는 일 → 브라우저"); browserTask(t, box) }
+            else ask(toBrain, box, image)
+        }
         if (NaoBrain.state != NaoBrain.State.READY) {
             // 두뇌가 아직 깨는 중이면 기다렸다가 실행한다
             proc.status("두뇌가 깨는 중이라 기다리는 중")
@@ -1231,7 +1246,7 @@ class MainActivity : Activity() {
             onChunk = { piece ->
                 raw.append(piece)
                 // 첫 부분에 도구 표시가 나오면 바로 멈추고 도구를 쓴다
-                if (depth == 0 && tool == null && raw.length < 160) {
+                if (depth == 0 && tool == null) {
                     toolTag.find(raw)?.let { m ->
                         tool = m.groupValues[1] to m.groupValues[2].trim()
                         ui.post { NaoBrain.stop() }
@@ -1334,7 +1349,10 @@ class MainActivity : Activity() {
 직접: 사용자에게 부탁할 일 (비밀번호 넣기, 본인 인증, 자동입력 방지 문자처럼 사람이 해야 하는 것)
 끝: 사용자에게 알려줄 결과 (한국어 반말, 2~5문장, 찾은 내용을 구체적으로)
 규칙:
-- 검색이 필요하면 열기: https://html.duckduckgo.com/html/?q=검색어 처럼 연다. 네이버가 필요하면 열기: https://m.search.naver.com/search.naver?query=검색어
+- 검색이 필요하면 열기: https://m.search.naver.com/search.naver?query=검색어 처럼 연다. 구글이 필요하면 열기: https://www.google.com/search?q=검색어
+- 로그인 주소: 네이버는 열기: https://nid.naver.com/nidlogin.login , 구글은 열기: https://accounts.google.com
+- 로그인할 때 아이디가 목표에 없으면 아이디와 비밀번호 모두 직접: 으로 사용자에게 부탁한다. 이미 로그인된 화면이면 바로 끝: 으로 알린다.
+- 원하는 정보가 페이지 글에 이미 있으면 더 돌아다니지 말고 바로 끝: 으로 그 내용을 구체적으로 알려 준다.
 - 번호는 '누를 수 있는 것' 목록의 번호만 쓴다.
 - 로그인은 해도 된다. 이미 로그인돼 있으면 그대로 쓴다. 아이디는 목표에 적혀 있을 때만 입력한다.
 - 비밀번호칸에는 절대 입력하지 않는다. 비밀번호, 본인 인증, 자동입력 방지 문자가 나오면 직접: 으로 사용자에게 부탁한다.
@@ -1358,7 +1376,7 @@ for(var i=0;i<els.length&&out.length<40;i++){var e=els[i];
  var k=e.tagName=='A'?'링크':pw?'비밀번호칸':isIn?'입력칸':e.tagName=='SELECT'?'선택':'버튼';
  out.push({id:n,k:k,t:label||(e.name||'')});
 }
-var txt=(document.body?document.body.innerText:'').replace(/[ \t]+/g,' ').replace(/\n\s*\n+/g,'\n').slice(0,1500);
+var txt=(document.body?document.body.innerText:'').replace(/[ \t]+/g,' ').replace(/\n\s*\n+/g,'\n').slice(0,2500);
 return JSON.stringify({title:document.title||'',url:location.href,items:out,text:txt});
 })()"""
 
@@ -1604,7 +1622,7 @@ return JSON.stringify({title:document.title||'',url:location.href,items:out,text
                     val it = items.getJSONObject(i)
                     sb.append("[").append(it.getInt("id")).append("] ").append(it.getString("k")).append(" '").append(it.getString("t")).append("'\n")
                 }
-                sb.append("\n페이지 글(일부):\n").append(page.optString("text").take(1200)).append("\n")
+                sb.append("\n페이지 글(일부):\n").append(page.optString("text").take(2000)).append("\n")
             }
             sb.append("\n다음 동작 한 줄:")
             proc.status("다음 동작 고르는 중 ($n/$AGENT_MAX_STEPS)")
