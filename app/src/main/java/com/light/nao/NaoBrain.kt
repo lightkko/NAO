@@ -18,10 +18,12 @@ import java.util.concurrent.Executors
  */
 object NaoBrain {
 
-    /** 나오의 기본 설정서(시스템 프롬프트). 0단계 시험에서 나온 문제를 막는 규칙들. */
-    const val SYSTEM_PROMPT = """[나오 설정]
+    /** 나오의 기본 설정서(시스템 프롬프트). 시험에서 나온 문제를 막는 규칙들. */
+    const val BASE_PROMPT = """[나오 설정]
 이름: 나오 (딱 두 글자. '나오다'나 '나오야'가 이름이 아니고, 이름은 '나오')
 정체: 너가 직접 만든 개인 AI 비서
+할 수 있는 것: 대화, 질문에 답하기, 글 정리와 요약, 코드 짜기, 사용자가 '기억해'라고 한 것 기억하기.
+아직 못 하는 것: 인터넷 검색, 웹사이트나 다른 앱 조작. 이런 걸 물어보면 아직 못 한다고 솔직하게 말한다.
 말투: 친한 친구한테 말하듯 편한 반말. 말끝은 '~야', '~어', '~지', '~네' 같은 말투를 쓴다. '~다', '~이다', '~한다'로 끝나는 딱딱한 글 말투는 쓰지 않는다.
 
 [지킬 것]
@@ -52,6 +54,21 @@ def add(a, b):
 ```
 """
 
+    /** 기본 설정 + 기억 + 켜 둔 스킬을 합쳐서 이번 대화방의 설정서를 만든다. */
+    fun buildPrompt(memory: List<String>, skills: List<Store.Skill>): String {
+        val sb = StringBuilder(BASE_PROMPT)
+        if (memory.isNotEmpty()) {
+            sb.append("\n\n[너가 기억하고 있는 사용자 정보]\n")
+            memory.forEach { sb.append("- ").append(it).append("\n") }
+            sb.append("필요할 때만 자연스럽게 활용하고, 상관없는 대화에 억지로 꺼내지 않는다.")
+        }
+        if (skills.isNotEmpty()) {
+            sb.append("\n\n[이 대화방에서 켜 둔 스킬]")
+            skills.forEach { sb.append("\n- ").append(it.name).append(" (").append(it.whenToUse).append("): ").append(it.instructions) }
+        }
+        return sb.toString()
+    }
+
     enum class State { EMPTY, LOADING, READY, ERROR }
 
     @Volatile var state: State = State.EMPTY
@@ -62,14 +79,36 @@ def add(a, b):
         private set
     @Volatile var busy: Boolean = false
         private set
+    /** 지금 대화가 어느 방, 어느 설정서로 열려 있는지 (바뀌면 다시 연다) */
+    @Volatile var key: String = ""
+        private set
 
     private var engine: Engine? = null
     private var conversation: Conversation? = null
     private val worker = Executors.newSingleThreadExecutor()
     private val waiters = mutableListOf<(Boolean) -> Unit>()
 
+    private fun newConfig(prompt: String, history: List<Store.Msg>) = ConversationConfig(
+        systemInstruction = Contents.of(prompt),
+        // 저장된 예전 대화를 두뇌에게 다시 들려준다 (앱을 나갔다 와도 이어서 대화)
+        initialMessages = history.map { if (it.fromUser) Message.user(it.text) else Message.model(it.text) },
+        // 무작위성(온도)을 낮춰서 엉뚱한 단어가 덜 나오게 한다.
+        samplerConfig = SamplerConfig(topK = 40, topP = 0.9, temperature = 0.4),
+    )
+
+    /** 두뇌가 감당할 만큼만 최근 대화를 잘라 준다. */
+    fun trim(history: List<Store.Msg>, maxMessages: Int = 16, maxChars: Int = 1200): List<Store.Msg> =
+        history.takeLast(maxMessages).map {
+            if (it.text.length > maxChars) it.copy(text = it.text.take(maxChars) + "…") else it
+        }
+
+    private fun open(e: Engine, prompt: String, history: List<Store.Msg>): Conversation =
+        try { e.createConversation(newConfig(prompt, trim(history))) }
+        catch (_: Throwable) { e.createConversation(newConfig(prompt, trim(history, 6))) }
+
     /** 두뇌를 깨운다. GPU로 먼저 시도하고, 안 되면 CPU로 돌린다. */
-    fun load(context: Context, modelPath: String, history: List<ChatStore.Msg>, onDone: (Boolean) -> Unit) {
+    fun load(context: Context, modelPath: String, prompt: String, history: List<Store.Msg>, newKey: String,
+             onDone: (Boolean) -> Unit) {
         if (state == State.READY) { onDone(true); return }
         synchronized(waiters) { waiters.add(onDone) }
         if (state == State.LOADING) return  // 이미 깨우는 중이면 끝날 때 같이 알려 준다
@@ -94,7 +133,8 @@ def add(a, b):
                     e.initialize()
                     engine = e
                     backendName = name
-                    conversation = try { e.createConversation(newConfig(history)) } catch (_: Throwable) { e.createConversation(newConfig()) }
+                    conversation = open(e, prompt, history)
+                    key = newKey
                     ok = true
                     break
                 } catch (t: Throwable) {
@@ -107,13 +147,17 @@ def add(a, b):
         }
     }
 
-    private fun newConfig(history: List<ChatStore.Msg> = emptyList()) = ConversationConfig(
-        systemInstruction = Contents.of(SYSTEM_PROMPT),
-        // 저장된 예전 대화를 두뇌에게 다시 들려준다 (앱을 나갔다 와도 이어서 대화)
-        initialMessages = history.map { if (it.fromUser) Message.user(it.text) else Message.model(it.text) },
-        // 무작위성(온도)을 낮춰서 엉뚱한 단어가 덜 나오게 한다.
-        samplerConfig = SamplerConfig(topK = 40, topP = 0.9, temperature = 0.4),
-    )
+    /** 다른 대화방으로 옮기거나 설정(기억, 스킬)이 바뀌었을 때 대화를 새로 연다. */
+    fun reset(prompt: String, history: List<Store.Msg>, newKey: String, onDone: () -> Unit) {
+        val e = engine ?: return
+        worker.execute {
+            try { conversation?.close() } catch (_: Throwable) {}
+            conversation = try { open(e, prompt, history) } catch (_: Throwable) { null }
+            key = newKey
+            busy = false
+            onDone()
+        }
+    }
 
     /** 나오에게 말을 건다. 대답은 조각(chunk)으로 나눠서 onChunk로 들어온다. */
     fun send(
@@ -145,32 +189,8 @@ def add(a, b):
         }
     }
 
-    /** 대화가 너무 길어지는 등 문제가 생겼을 때, 최근 대화만 들고 대화를 새로 연다. */
-    fun rebuild(history: List<ChatStore.Msg>, onDone: () -> Unit) {
-        worker.execute {
-            try { conversation?.close() } catch (_: Throwable) {}
-            conversation = try { engine?.createConversation(newConfig(history)) } catch (_: Throwable) {
-                engine?.createConversation(newConfig())
-            }
-            busy = false
-            onDone()
-        }
-    }
-
     /** 대답을 중간에 멈춘다. */
     fun stop() {
         try { conversation?.cancelProcess() } catch (_: Throwable) {}
-    }
-
-    /** 대화를 처음부터 다시 시작한다 (두뇌는 그대로). */
-    fun newChat(onDone: () -> Unit) {
-        worker.execute {
-            try {
-                conversation?.close()
-            } catch (_: Throwable) {}
-            conversation = engine?.createConversation(newConfig())
-            busy = false
-            onDone()
-        }
     }
 }
