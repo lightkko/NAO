@@ -4561,16 +4561,26 @@ function runJs(id, code){ var out=[]; var log=console.log; console.log=function(
         foot.addView(footRow(R.drawable.ic_check, "할 일", Todo.open(this).size.toString()) { closePanel(); todoSheet("todo") })
         foot.addView(footRow(R.drawable.ic_file, "메모", Todo.list(this, "note").size.toString()) { closePanel(); todoSheet("note") })
         val spent = try { Life.ledger(this).filter { !it.optBoolean("inc") }.filter { val d = java.time.Instant.ofEpochMilli(it.getLong("at")).atZone(java.time.ZoneId.systemDefault()).toLocalDate(); d.year == java.time.LocalDate.now().year && d.monthValue == java.time.LocalDate.now().monthValue }.sumOf { it.getLong("amt") } } catch (_: Throwable) { 0L }
-        foot.addView(footRow(R.drawable.ic_file, "가계부", if (spent > 0) Kit.n(spent) + "원" else null) { closePanel(); input.setText("이번 달 가계부 보여줘"); onSendOrStop() })
-        foot.addView(footRow(R.drawable.ic_bell, "디데이", Life.ddays(this).size.takeIf { it > 0 }?.toString()) { closePanel(); input.setText("디데이 보여줘"); onSendOrStop() })
-        foot.addView(footRow(R.drawable.ic_check, "근무 기록", if (Life.shifts(this).any { it.optLong("end") == 0L }) "출근 중" else null) { closePanel(); input.setText("이번 달 근무 기록 보여줘"); onSendOrStop() })
-        foot.addView(footRow(R.drawable.ic_bell, "시간표", Life.classes(this).size.toString()) { closePanel(); input.setText("시간표 보여줘"); onSendOrStop() })
+        val working = try { Life.shifts(this).any { it.optLong("end") == 0L } } catch (_: Throwable) { false }
+        // 생활 기록 바로가기 (0.4.7): 목록이 길어지지 않게 한 줄 단추로
+        val lifeRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; setPadding(dp(8), dp(4), dp(8), dp(8)) }
+        listOf(
+            (if (spent > 0) "가계부 " + Kit.n(spent) + "원" else "가계부") to "이번 달 가계부 보여줘",
+            (if (working) "근무 · 출근 중" else "근무") to "이번 달 근무 기록 보여줘",
+            "시간표" to "시간표 보여줘", "디데이" to "디데이 보여줘", "하루 정리" to "오늘 하루 정리해줘", "도움말" to "도움말",
+        ).forEach { (label, say) ->
+            lifeRow.addView(text(label, 13f, BLUE, fSemi).apply {
+                background = rounded(CARD, 16, Color.parseColor("#BFDFFF"))
+                setPadding(dp(12), dp(7), dp(12), dp(7))
+                pressable { closePanel(); input.setText(say); onSendOrStop() }
+            }, LinearLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT).apply { rightMargin = dp(6) })
+        }
+        foot.addView(android.widget.HorizontalScrollView(this).apply { isHorizontalScrollBarEnabled = false; addView(lifeRow) })
         foot.addView(footRow(R.drawable.ic_globe, "브라우저 (로그인해 두기)", null) { closePanel(); openBrowser() })
         foot.addView(footRow(R.drawable.ic_memory, "기억", store.memoryCount().toString()) { memoryManager() })
         foot.addView(footRow(R.drawable.ic_skill, "스킬", store.skills.size.toString()) { skillManager() })
         foot.addView(footRow(R.drawable.ic_bell, "알림 예약", Reminders.all(this).count { it.at > System.currentTimeMillis() }.toString()) { closePanel(); reminderSheet() })
         foot.addView(footRow(R.drawable.ic_export, "모든 대화 파일로 저장", null) { saveFile("나오-전체대화.md", REQ_SAVE_ALL) })
-        foot.addView(footRow(R.drawable.ic_skill, "도움말 (할 수 있는 말)", null) { closePanel(); input.setText("도움말"); onSendOrStop() })
         foot.addView(footRow(R.drawable.ic_settings, "설정", null) { closePanel(); settingsSheet() })
         foot.addView(text("대화를 길게 누르면 이름 바꾸기, 내보내기, 지우기", 11f, SUB).apply { setPadding(dp(12), dp(6), dp(12), 0) })
         side.addView(foot)
