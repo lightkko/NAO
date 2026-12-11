@@ -674,6 +674,40 @@ object Kit {
         return null
     }
 
+    // ═════════ 수학 조금 (합, 팩토리얼) · 신발 사이즈 ═════════
+
+    fun mathReply(t0: String): String? {
+        val t = norm(t0)
+        if (has("코드|파이썬|프로그램|함수|짜\\s*줘", t)) return null
+        Regex("(\\d+)\\s*(?:부터|에서)\\s*(\\d+)\\s*까지\\s*(?:다\\s*|모두\\s*|전부\\s*)?(?:더하면|더한\\s*(?:값|거|것)|합|합계|더해)").find(t)?.let { m ->
+            val a = m.groupValues[1].toLong(); val b = m.groupValues[2].toLong()
+            if (b < a || b - a > 100_000_000) return null
+            val sum = (a + b) * (b - a + 1) / 2
+            return "${n(a)}부터 ${n(b)}까지 더하면 **${n(sum)}**이야. ((처음 + 끝) × 개수 ÷ 2 = (${n(a)} + ${n(b)}) × ${n(b - a + 1)} ÷ 2)"
+        }
+        Regex("(\\d{1,2})\\s*(?:팩토리얼|!)").find(t)?.let { m ->
+            if (!has("팩토리얼|\\d\\s*!\\s*(은|는|이|가|값|$)", t)) return@let
+            val k = m.groupValues[1].toInt(); if (k > 25) return null
+            var v = java.math.BigInteger.ONE
+            for (i in 2..k) v = v.multiply(java.math.BigInteger.valueOf(i.toLong()))
+            return "$k! = **${java.text.DecimalFormat("#,##0").format(v)}**"
+        }
+        // 신발: '270 미국 사이즈', '신발 9 사이즈는 몇 mm'
+        if (has("신발|운동화|사이즈", t) && has("미국|us|유에스|mm|밀리|한국", t)) {
+            Regex("(2[2-9]\\d|3[0-1]\\d)\\s*(?:mm|밀리)?").find(t)?.let { m ->
+                val mm = m.groupValues[1].toInt()
+                val men = (mm - 180) / 10.0; val women = men + 1.5
+                return "${mm}mm는 미국 사이즈로 남성 **${n(men)}**, 여성 **${n(women)}** 정도야. (브랜드마다 조금 달라)"
+            }
+            Regex("(?:us|미국)?\\s*(\\d{1,2}(?:\\.5)?)\\s*(?:사이즈|호)?").findAll(t).mapNotNull { it.groupValues[1].toDoubleOrNull() }.firstOrNull { it in 4.0..15.0 }?.let { us ->
+                val women = has("여성|여자|우먼|w", t)
+                val mm = Math.round(((if (women) us - 1.5 else us) * 10 + 180))
+                return "미국 ${if (women) "여성" else "남성"} ${n(us)} 사이즈는 **${mm}mm** 정도야. (브랜드마다 조금 달라)"
+            }
+        }
+        return null
+    }
+
     // ═════════ 학점 ═════════
 
     private val GRADE = mapOf("A+" to 4.5, "A0" to 4.0, "A" to 4.0, "B+" to 3.5, "B0" to 3.0, "B" to 3.0, "C+" to 2.5, "C0" to 2.0, "C" to 2.0,
@@ -732,6 +766,7 @@ object Kit {
             { timeReply(t) } to "시간 계산 → 앱이 정확히 계산",
             { ageReply(t) } to "나이·띠·별자리 → 앱이 정확히 계산",
             { gpaReply(t) } to "학점 평균 → 앱이 정확히 계산",
+            { mathReply(t) } to "합·팩토리얼·신발 사이즈 → 앱이 정확히 계산",
             { moneyReply(t) } to "나누기·비율 → 앱이 정확히 계산",
             { koreanReply(t) } to "숫자 읽기 → 앱이 바로 바꿈",
             { randomReply(t) } to "무작위 뽑기 → 앱이 공정하게 뽑음",

@@ -489,6 +489,151 @@ object Life {
         return null
     }
 
+    // ═════════════════════ 디데이·기념일 (음력도) ═════════════════════
+    // '디데이 추가: 일본 여행 2027년 1월 24일', '기념일 추가: 엄마 생일 음력 3월 5일', '디데이 보여줘', '디데이 2번 지워'
+
+    fun ddays(ctx: Context) = load(ctx, "dday")
+
+    /** 다음에 올 날 (매년이면 올해/내년, 음력이면 양력으로 바꿔서) */
+    fun nextDate(o: JSONObject, today: LocalDate): LocalDate? {
+        val y = o.optLong("y").toInt(); val m = o.optLong("m").toInt(); val d = o.optLong("d").toInt()
+        val lunar = o.optBoolean("lunar"); val yearly = o.optBoolean("yearly")
+        fun at(year: Int): LocalDate? = if (lunar) Kit.lunarToSolar(year, m, d) ?: Kit.lunarToSolar(year, m, minOf(d, 29)) else try { LocalDate.of(year, m, minOf(d, LocalDate.of(year, m, 1).lengthOfMonth())) } catch (_: Throwable) { null }
+        if (!yearly) return at(y)
+        for (yy in today.year - 1..today.year + 1) { val x = at(yy) ?: continue; if (!x.isBefore(today)) return x }
+        return null
+    }
+
+    private fun ddText(o: JSONObject, today: LocalDate): String {
+        val nd = nextDate(o, today) ?: return "${o.getString("name")}: 날짜 계산 못 함"
+        val k = ChronoUnit.DAYS.between(today, nd)
+        val dd = when { k == 0L -> "**오늘!**"; k > 0 -> "**D-$k**"; else -> "D+${-k}" }
+        val src = if (o.optBoolean("lunar")) " (음력 ${o.optLong("m")}월 ${o.optLong("d")}일)" else ""
+        return "${o.getString("name")} · ${nd.year}년 ${md(nd)}$src · $dd" + if (o.optBoolean("yearly")) " · 매년" else ""
+    }
+
+    fun ddayHandle(ctx: Context, t0: String, today: LocalDate = LocalDate.now()): String? {
+        val t = norm(t0)
+        if (!has("디데이|d-?day|기념일|생일\\s*(저장|추가|등록|기억)|(저장|추가|등록)\\s*.*생일", t)) return null
+        val list = ddays(ctx)
+        val add = has("추가|저장|등록|넣어|기억|만들어|설정", t)
+        if (add) {
+            val dm = Regex("(음력\\s*)?(?:(\\d{4})\\s*년\\s*)?(\\d{1,2})\\s*월\\s*(\\d{1,2})\\s*일").find(t)
+                ?: return "날짜도 같이 말해 줘. 예: '디데이 추가: 일본 여행 2027년 1월 24일', '기념일 추가: 엄마 생일 음력 3월 5일'"
+            val lunar = dm.groupValues[1].isNotEmpty()
+            val y = dm.groupValues[2].toIntOrNull()
+            val m = dm.groupValues[3].toInt(); val d = dm.groupValues[4].toInt()
+            if (m !in 1..12 || d !in 1..31) return null
+            val yearly = has("생일|기념일|매년|주년", t) && y == null || has("매년", t)
+            var name = t.removeRange(dm.range).replace(Regex("디데이|d-?day|기념일|(?<=\\s|^)(로|으로|에|을|를|은|는)(?=\\s|$)|추가해?\\s*줘?|저장해?\\s*줘?|등록해?\\s*줘?|넣어\\s*줘?|기억해?\\s*줘?|만들어\\s*줘?|설정해?\\s*줘?|매년|[:：,]", RegexOption.IGNORE_CASE), " ")
+                .replace(Regex("\\s+"), " ").trim().trim('을', '를', '은', '는', '로', '에').trim()
+            if (name.isEmpty()) name = if (has("생일", t)) "생일" else "디데이"
+            if (name.startsWith("생일 ")) name = name.removePrefix("생일 ").trim() + " 생일"
+            val yy = y ?: run {
+                // 해를 안 말했으면 다가오는 날로
+                var c = today.year
+                val probe = JSONObject().put("y", c.toLong()).put("m", m.toLong()).put("d", d.toLong()).put("lunar", lunar).put("yearly", false)
+                if (nextDate(probe, today)?.isBefore(today) == true) c++
+                c
+            }
+            val o = JSONObject().put("id", nextId()).put("name", name).put("y", yy.toLong()).put("m", m.toLong()).put("d", d.toLong()).put("lunar", lunar).put("yearly", yearly)
+            if (nextDate(o, today) == null) return "그 날짜는 없는 날이야. 다시 확인해 줘."
+            list.add(o); save(ctx, "dday", list)
+            return "디데이에 넣었어: ${ddText(o, today)}\n'디데이 보여줘'로 모아 볼 수 있고, 브리핑에도 가까운 날이 나와."
+        }
+        Regex("(\\d+)\\s*번\\s*(?:지워|삭제|빼)").find(t)?.let { m ->
+            val sorted = sortedDdays(ctx, today)
+            val k = m.groupValues[1].toInt(); val o = sorted.getOrNull(k - 1) ?: return "디데이 ${k}번은 없어."
+            save(ctx, "dday", list.filter { it.getLong("id") != o.getLong("id") })
+            return "디데이 ${k}번(${o.getString("name")})을 지웠어."
+        }
+        if (has("지워|삭제", t)) {
+            val hit = list.firstOrNull { t.contains(it.getString("name")) } ?: return "어떤 디데이를 지울지 말해 줘. '디데이 보여줘'로 번호를 보고 '디데이 2번 지워'라고 하면 돼."
+            save(ctx, "dday", list.filter { it.getLong("id") != hit.getLong("id") })
+            return "디데이 '${hit.getString("name")}'을 지웠어."
+        }
+        // '크리스마스 디데이 며칠' 같은 건 날짜 계산으로 넘긴다
+        if (!has("보여|목록|알려|뭐\\s*있|확인|정리|전부|다가오|가까운|남은", t) && !Regex("^(내\\s*)?(디데이|d-?day|기념일)(들)?$", RegexOption.IGNORE_CASE).matches(t)) return null
+        if (list.isEmpty()) return "저장한 디데이가 없어. '디데이 추가: 일본 여행 2027년 1월 24일'처럼 말해 줘."
+        val sorted = sortedDdays(ctx, today)
+        return "디데이 ${sorted.size}개야.\n" + sorted.mapIndexed { i, o -> "${i + 1}. ${ddText(o, today)}" }.joinToString("\n") + "\n\n지우려면 '디데이 2번 지워'."
+    }
+
+    private fun sortedDdays(ctx: Context, today: LocalDate) = ddays(ctx).sortedBy { o -> nextDate(o, today)?.let { d -> if (d.isBefore(today)) Long.MAX_VALUE / 2 + ChronoUnit.DAYS.between(d, today) else ChronoUnit.DAYS.between(today, d) } ?: Long.MAX_VALUE }
+
+    /** 브리핑용: 30일 안의 디데이 */
+    fun soonDdays(ctx: Context, today: LocalDate = LocalDate.now()): List<String> = sortedDdays(ctx, today).filter { o ->
+        nextDate(o, today)?.let { d -> !d.isBefore(today) && ChronoUnit.DAYS.between(today, d) <= 30 } ?: false }.map { ddText(it, today) }
+
+    // ═════════════════════ 습관 세기 (물·커피·운동…) ═════════════════════
+
+    private val HABITS = linkedMapOf("물" to "잔", "커피" to "잔", "영양제" to "번", "운동" to "번", "스트레칭" to "번", "산책" to "번", "팔굽혀펴기" to "개", "스쿼트" to "개", "윗몸일으키기" to "개", "줄넘기" to "개", "계단" to "층")
+
+    fun habitHandle(ctx: Context, t0: String, today: LocalDate = LocalDate.now()): String? {
+        val t = norm(t0)
+        val h = HABITS.keys.firstOrNull { Regex("(?<![가-힣])$it").containsMatchIn(t) } ?: return null
+        val unit = HABITS[h]!!
+        val key = "habit_${h}_$today"
+        val goalKey = "habitgoal_$h"
+        // 목표
+        Regex("목표\\s*(?:는|을|를)?\\s*(\\d+)").find(t)?.let { m ->
+            setNum(ctx, goalKey, m.groupValues[1].toLong())
+            return "하루 $h 목표를 ${m.groupValues[1]}${unit}으로 정했어. (오늘 지금까지 ${getNum(ctx, key)}${unit})"
+        }
+        val goal = getNum(ctx, goalKey)
+        fun status(n: Long) = "오늘 $h **$n$unit**" + (if (goal > 0) " / 목표 $goal$unit" + (if (n >= goal) " 달성! 🎉" else " (${goal - n}$unit 남음)") else "")
+        // 묻기
+        if (has("몇|얼마나|얼마|확인|기록\\s*보여", t)) {
+            if (has("이번\\s*주|일주일", t)) {
+                val days = (0L..6L).map { today.minusDays(it) }.reversed()
+                val vals = days.map { getNum(ctx, "habit_${h}_$it") }
+                return "최근 7일 $h: " + days.zip(vals).joinToString(" · ") { (d, v) -> "${d.monthValue}/${d.dayOfMonth} $v" } + " (합 ${vals.sum()}$unit)"
+            }
+            return status(getNum(ctx, key)) + "."
+        }
+        // 세기: '물 한 잔 마셨어', '물 2잔', '팔굽혀펴기 20개 했어', '운동했어'
+        val verb = has("마셨|먹었|했어|했다|함|완료|끝|다녀왔|올라갔|\\+", t)
+        if (!verb) return null
+        if (has("마시고\\s*싶|먹고\\s*싶|할까|해야|하자|추천|방법|좋아|효과|\\?", t)) return null
+        if (has("원|만원|천원", t)) return null   // 가계부 말
+        val nm = Regex("(\\d+|한|두|세|네|다섯|여섯|일곱|여덟|아홉|열)\\s*($unit|잔|번|개|층|세트|회|병|컵)").find(t)
+        val add = nm?.groupValues?.get(1)?.let { it.toLongOrNull() ?: mapOf("한" to 1L, "두" to 2L, "세" to 3L, "네" to 4L, "다섯" to 5L, "여섯" to 6L, "일곱" to 7L, "여덟" to 8L, "아홉" to 9L, "열" to 10L)[it] } ?: 1L
+        if (add > 1000) return null
+        val n = getNum(ctx, key) + add
+        setNum(ctx, key, n)
+        return "기록했어! " + status(n) + "."
+    }
+
+    // ═════════════════════ 집중(공부) 시간 ═════════════════════
+
+    fun focusStart(ctx: Context, minutes: Int) { setNum(ctx, "focusStart", System.currentTimeMillis()); setNum(ctx, "focusPlan", minutes.toLong()) }
+    fun focusRunning(ctx: Context) = getNum(ctx, "focusStart") > 0
+
+    /** 집중 끝: 한 시간(분)을 기록하고 돌려줌. 시작 기록이 없으면 -1 */
+    fun focusEnd(ctx: Context, now: LocalDateTime = LocalDateTime.now()): Long {
+        val st = getNum(ctx, "focusStart"); if (st <= 0) return -1
+        setNum(ctx, "focusStart", 0)
+        val min = ((System.currentTimeMillis() - st) / 60_000).coerceIn(0, 12 * 60)
+        val k = "study_${now.toLocalDate()}"
+        setNum(ctx, k, getNum(ctx, k) + min)
+        return min
+    }
+
+    fun studyToday(ctx: Context, d: LocalDate = LocalDate.now()) = getNum(ctx, "study_$d")
+
+    fun studyHandle(ctx: Context, t0: String, today: LocalDate = LocalDate.now()): String? {
+        val t = norm(t0)
+        if (!has("공부|집중", t) || !has("몇\\s*시간|얼마나|얼마|시간\\s*(알려|보여)|기록|총", t) || has("방법|잘하|팁|추천", t)) return null
+        if (has("이번\\s*주|일주일", t)) {
+            val days = (0L..6L).map { today.minusDays(it) }.reversed()
+            val vals = days.map { studyToday(ctx, it) }
+            return "최근 7일 집중 시간: **${hm(vals.sum())}**\n" + days.zip(vals).joinToString(" · ") { (d, v) -> "${md(d)} ${hm(v)}" }
+        }
+        val run = getNum(ctx, "focusStart").takeIf { it > 0 }?.let { (System.currentTimeMillis() - it) / 60_000 }
+        return "오늘 집중한 시간은 **${hm(studyToday(ctx, today))}**이야." + (if (run != null) " (지금 집중 중: ${hm(run)}째)" else "") +
+            "\n'집중 모드 50분'처럼 말하면 방해 금지 켜고 타이머를 맞춰 줄게."
+    }
+
     /** 브리핑용: 오늘 수업 한 줄들 */
     fun todayClasses(ctx: Context, d: LocalDate = LocalDate.now()): List<String> =
         classes(ctx).filter { it.getLong("day") == d.dayOfWeek.value.toLong() }.map { "${clockMin(it.getLong("start"))} ${it.getString("name")}" + if (it.optString("place").isNotEmpty()) " (${it.optString("place")})" else "" }

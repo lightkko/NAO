@@ -1595,7 +1595,8 @@ class MainActivity : Activity() {
                 localReply(room, t, reply, listOf("질문 받음", "수업 알림 → 시간표로 매주 알림 예약")); refreshPanel(); return
             }
             // 가계부·근무 기록·시간표 (0.4.7): 앱이 폰 안에 바로 적고 계산한다
-            (Life.workHandle(this, t) ?: Life.ledgerHandle(this, t) ?: Life.timetableHandle(this, t))?.let { r ->
+            (Life.workHandle(this, t) ?: Life.ledgerHandle(this, t) ?: Life.timetableHandle(this, t) ?: Life.ddayHandle(this, t)
+                ?: Life.habitHandle(this, t) ?: Life.studyHandle(this, t))?.let { r ->
                 val b = localReply(room, t, r, listOf("질문 받음", "생활 기록(가계부·근무·시간표) → 앱이 바로 처리"))
                 Router.fileFormat(t)?.let { f -> if (r.contains("| --- |")) saveAnswer(f, r.substring(r.indexOf("|")), b) }
                 refreshPanel(); return
@@ -3608,6 +3609,7 @@ function runJs(id, code){ var out=[]; var log=console.log; console.log=function(
                     val led = Life.ledger(this)
                     if (led.isNotEmpty()) sb.append("\n\n## 가계부\n").append(Life.summary(this, "어제", today, table = false).lines().first())
                 } catch (_: Throwable) {}
+                try { Life.soonDdays(this).takeIf { it.isNotEmpty() }?.let { sb.append("\n\n## 다가오는 디데이\n").append(it.take(5).joinToString("\n") { d -> "- $d" }) } } catch (_: Throwable) {}
                 try { Kit.holidayReply("다음 공휴일 언제야")?.let { h -> val i = h.indexOf(")."); sb.append("\n\n## 다음 공휴일\n").append(if (i > 0) h.substring(0, i + 2) else h) } } catch (_: Throwable) {}
                 endAnswer(box, sb.toString().trim())
                 quickReplies(box, listOf("할 일 보여줘", "이번 주 날씨", "오늘 일정 뭐야"))

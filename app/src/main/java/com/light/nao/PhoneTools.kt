@@ -217,6 +217,14 @@ object PhoneTools {
             val on = !has("꺼|끄|해제|풀어", t)
             return Act("방해 금지", null) { dnd(it, on) }
         }
+        // 집중 모드 (0.4.7): 방해 금지 + 타이머 + 집중 시간 기록
+        if (has("집중\\s*모드|뽀모도로|공부\\s*모드|집중\\s*(시작|할게|하자)|공부\\s*(시작|할게)", t) && !has("끝|그만|종료|멈춰|꺼|끄|해제|싫|못|어떻게|방법|\\?|몇|얼마", t)) {
+            val min = Regex("(\\d+)\\s*분").find(t)?.groupValues?.get(1)?.toIntOrNull()
+                ?: Regex("(\\d+)\\s*시간").find(t)?.groupValues?.get(1)?.toIntOrNull()?.times(60) ?: if (has("뽀모도로", t)) 25 else 50
+            return Act("집중 모드", null) { focusOn(it, min.coerceIn(1, 240)) }
+        }
+        if (has("집중|공부|뽀모도로", t) && has("끝|그만|종료|멈춰|다\\s*했|꺼|끄|해제", t) && !has("몇|얼마|언제|싫|\\?", t) && Life.focusRunning(a))
+            return Act("집중 모드", null) { focusOff(it) }
         if (has("진동\\s*(모드|으로|로)|매너\\s*모드", t) && !has("끄|꺼|풀어|해제", t)) return Act("볼륨", null) { ringer(it, android.media.AudioManager.RINGER_MODE_VIBRATE) }
         if (has("(진동|매너|무음)\\s*(모드)?\\s*(꺼|끄|풀어|해제)|소리\\s*모드", t)) return Act("볼륨", null) { ringer(it, android.media.AudioManager.RINGER_MODE_NORMAL) }
         if (has("무음\\s*(모드|으로|로|해)", t)) return Act("볼륨", null) { ringer(it, android.media.AudioManager.RINGER_MODE_SILENT) }
@@ -294,6 +302,35 @@ object PhoneTools {
         if (has("(내|지금|현재)\\s*(위치|어디)|여기\\s*(어디|주소)|내가\\s*어디", t) && !has("날씨|가는 ?길|맛집|근처", t))
             return Act("위치", null, arrayOf(Manifest.permission.ACCESS_COARSE_LOCATION, Manifest.permission.ACCESS_FINE_LOCATION)) { whereAmI(it) }
         return null
+    }
+
+    private fun focusOn(a: Activity, min: Int): String {
+        val nm = a.getSystemService(android.app.NotificationManager::class.java)
+        val dndOk = nm.isNotificationPolicyAccessGranted
+        if (dndOk) try {
+            nm.setInterruptionFilter(android.app.NotificationManager.INTERRUPTION_FILTER_PRIORITY)
+            a.getSharedPreferences("nao", 0).edit().putBoolean("focusDnd", true).apply()
+        } catch (_: Throwable) {}
+        val timerOk = try {
+            a.startActivity(Intent(AlarmClock.ACTION_SET_TIMER).putExtra(AlarmClock.EXTRA_LENGTH, min * 60)
+                .putExtra(AlarmClock.EXTRA_MESSAGE, "나오 집중 끝").putExtra(AlarmClock.EXTRA_SKIP_UI, true)); true
+        } catch (_: Throwable) { false }
+        Life.focusStart(a, min)
+        return "집중 모드 시작! ${min}분 동안 집중해 보자." +
+            (if (dndOk) " 방해 금지를 켰어." else " (방해 금지 권한을 주면 알림도 막아 줄게: 설정 → 권한)") +
+            (if (timerOk) " ${min}분 타이머도 맞췄어." else "") + "\n끝나면 '집중 끝'이라고 말해 줘. 집중한 시간을 기록해 둘게."
+    }
+
+    private fun focusOff(a: Activity): String {
+        val p = a.getSharedPreferences("nao", 0)
+        if (p.getBoolean("focusDnd", false)) {
+            try { a.getSystemService(android.app.NotificationManager::class.java).setInterruptionFilter(android.app.NotificationManager.INTERRUPTION_FILTER_ALL) } catch (_: Throwable) {}
+            p.edit().putBoolean("focusDnd", false).apply()
+        }
+        val m = Life.focusEnd(a)
+        if (m < 0) return "집중 모드가 켜져 있지 않았어."
+        val today = Life.studyToday(a)
+        return "수고했어! 이번에 **${m}분** 집중했어. 오늘 모두 ${today / 60}시간 ${today % 60}분이야."
     }
 
     /** 설정 창 열기: 먼저 작은 창(패널), 안 되면 설정 화면 */
