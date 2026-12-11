@@ -741,6 +741,80 @@ object Kit {
         return null
     }
 
+    // ═════════ 공학 계산: 삼각함수·로그, 표준 대기, 배터리 ═════════
+
+    private fun sig(v: Double): String = if (Math.abs(v) < 1e-12) "0" else java.math.BigDecimal(v).round(java.math.MathContext(8)).stripTrailingZeros().toPlainString()
+
+    fun sciReply(t0: String): String? {
+        val t = norm(t0).lowercase()
+        val m = Regex("^(sin|cos|tan|asin|acos|atan|arcsin|arccos|arctan|log|ln|사인|코사인|탄젠트|로그)\\s*\\(?\\s*(-?\\d+(?:\\.\\d+)?)\\s*(도|°|deg|rad|라디안)?\\s*\\)?\\s*(은|는|값|=|이|가)?\\s*(얼마|몇|계산|뭐)?.*$").find(t) ?: return null
+        val f = when (m.groupValues[1]) { "사인" -> "sin"; "코사인" -> "cos"; "탄젠트" -> "tan"; "로그" -> "log"; "arcsin" -> "asin"; "arccos" -> "acos"; "arctan" -> "atan"; else -> m.groupValues[1] }
+        val x = m.groupValues[2].toDouble()
+        val rad = m.groupValues[3] in setOf("rad", "라디안")
+        val a = if (rad) x else Math.toRadians(x)
+        val (v, unit) = when (f) {
+            "sin" -> Math.sin(a) to ""; "cos" -> Math.cos(a) to ""
+            "tan" -> { if (!rad && Math.abs((x % 180 + 180) % 180 - 90) < 1e-9) return "tan ${n(x)}°는 정의되지 않아 (무한대로 커져)."; Math.tan(a) to "" }
+            "asin" -> { if (x !in -1.0..1.0) return "asin은 -1~1 사이 값만 돼."; Math.toDegrees(Math.asin(x)) to "°" }
+            "acos" -> { if (x !in -1.0..1.0) return "acos는 -1~1 사이 값만 돼."; Math.toDegrees(Math.acos(x)) to "°" }
+            "atan" -> Math.toDegrees(Math.atan(x)) to "°"
+            "log" -> { if (x <= 0) return "로그는 0보다 큰 수만 돼."; Math.log10(x) to "" }
+            else -> { if (x <= 0) return "ln은 0보다 큰 수만 돼."; Math.log(x) to "" }
+        }
+        val shown = if (f in setOf("sin", "cos", "tan")) "$f ${n(x)}${if (rad) " rad" else "°"}" else if (f in setOf("asin", "acos", "atan")) "$f ${n(x)}" else "$f ${n(x)}"
+        return "$shown = **${sig(v)}$unit**" + (if (f in setOf("sin", "cos", "tan") && !rad) " (각도는 도(°)로 계산했어. 라디안이면 'sin 1 rad')" else if (f == "log") " (밑이 10인 상용로그)" else "")
+    }
+
+    /** 국제 표준 대기(ISA): 고도 → 기온·기압·밀도 (11km까지는 기온 감률 6.5°C/km) */
+    fun isaReply(t0: String): String? {
+        val t = norm(t0)
+        if (!has("표준\\s*대기|isa\\b|국제\\s*표준\\s*대기", t)) return null
+        val m = Regex("(\\d+(?:[.,]\\d+)*)\\s*(ft|피트|feet|m|미터|km|킬로)").find(t) ?: return "고도를 같이 말해 줘. 예: '표준대기 고도 3000m', 'ISA 10000ft'"
+        val v = m.groupValues[1].replace(",", "").toDouble()
+        val hm = when (m.groupValues[2]) { "ft", "피트", "feet" -> v * 0.3048; "km", "킬로" -> v * 1000; else -> v }
+        if (hm < -500 || hm > 20000) return "표준 대기는 -500m~20km까지만 계산해 줄게."
+        val (temp, press) = if (hm <= 11000) {
+            val tk = 288.15 - 0.0065 * hm
+            tk to 101325 * Math.pow(tk / 288.15, 5.25588)
+        } else {
+            val p11 = 101325 * Math.pow(216.65 / 288.15, 5.25588)
+            216.65 to p11 * Math.exp(-9.80665 * (hm - 11000) / (287.053 * 216.65))
+        }
+        val rho = press / (287.053 * temp)
+        return "고도 ${n(v)}${m.groupValues[2]}" + (if (m.groupValues[2] in setOf("m", "미터")) "" else "(약 ${n(Math.round(hm).toDouble())}m)") + " 표준 대기야.\n" +
+            "- 기온: **${"%.1f".format(temp - 273.15)}°C**\n- 기압: **${"%.1f".format(press / 100)}hPa** (${"%.2f".format(press / 3386.389)}inHg)\n" +
+            "- 공기 밀도: **${"%.4f".format(rho)}kg/m³** (해면의 ${"%.0f".format(rho / 1.225 * 100)}%)\n" +
+            "(해면 15°C·1013.25hPa에서 시작해 11km까지 1km마다 6.5°C 내려가는 국제 표준 대기(ISA) 기준)"
+    }
+
+    /** 배터리: mAh·V → Wh, 비행기 반입 기준, 드론 비행 시간 */
+    fun batteryReply(t0: String): String? {
+        val t = norm(t0)
+        val mah = Regex("(\\d[\\d,]*)\\s*(mah|미리암페어|밀리암페어)", RegexOption.IGNORE_CASE).find(t)?.groupValues?.get(1)?.replace(",", "")?.toDoubleOrNull()
+        val whGiven = Regex("(\\d+(?:\\.\\d+)?)\\s*wh", RegexOption.IGNORE_CASE).find(t)?.groupValues?.get(1)?.toDoubleOrNull()
+        if (mah == null && whGiven == null) return null
+        val volt = Regex("(\\d+(?:\\.\\d+)?)\\s*v(?![a-z])", RegexOption.IGNORE_CASE).find(t)?.groupValues?.get(1)?.toDoubleOrNull()
+            ?: Regex("(\\d)\\s*s(?![a-z])", RegexOption.IGNORE_CASE).find(t)?.groupValues?.get(1)?.toIntOrNull()?.let { it * 3.7 }
+        val amp = Regex("(\\d+(?:\\.\\d+)?)\\s*a(?![a-z])", RegexOption.IGNORE_CASE).find(t.replace(Regex("(?i)mah"), ""))?.groupValues?.get(1)?.toDoubleOrNull()
+        val sb = StringBuilder()
+        val v = volt ?: 3.7
+        val wh = whGiven ?: (mah!! * v / 1000)
+        if (whGiven == null) sb.append("${n(mah!!)}mAh × ${n(v)}V = **${"%.1f".format(wh)}Wh**" + (if (volt == null) " (전압을 안 말해서 보조배터리 보통 전압 3.7V로 셈)" else "") + "\n")
+        if (has("비행기|기내|반입|항공|공항|들고\\s*타|수하물|위탁", t) || (volt == null && amp == null)) {
+            sb.append(when {
+                wh <= 100 -> "- 비행기: **기내에 들고 탈 수 있어** (100Wh 이하). 위탁 수하물(부치는 짐)에는 넣으면 안 돼."
+                wh <= 160 -> "- 비행기: 100~160Wh라 **항공사 승인을 받아야** 기내에 들고 탈 수 있어 (보통 1인 2개까지). 위탁은 안 돼."
+                else -> "- 비행기: 160Wh가 넘어서 **들고 탈 수 없어**."
+            } + "\n")
+        }
+        if (amp != null && amp > 0) {
+            val ah = (mah ?: (wh * 1000 / v)) / 1000
+            val min = ah / amp * 60 * 0.8
+            sb.append("- ${n(amp)}A로 쓰면 약 **${"%.1f".format(min)}분** (배터리를 80%까지만 쓴다고 보고 계산)\n")
+        }
+        return sb.toString().trim().ifEmpty { null }
+    }
+
     // ═════════ 진법 · 몇 주차 ═════════
 
     fun baseReply(t0: String): String? {
@@ -842,6 +916,8 @@ object Kit {
 ## 항공·드론
 - 청주공항 메타 알려줘 · RKSI METAR · (METAR 글 붙여 넣기) → 한국어로 풀어 줌
 - 드론 날려도 돼? → 바람·비·기온·해 지는 시각으로 판단
+- 표준대기 고도 3000m · 보조배터리 20000mAh 비행기 반입 돼? · 드론 배터리 5000mAh 4s 20A면 몇 분
+- sin 30 · log 100 · 255 2진수로 · 29.92 inHg는 몇 hPa
 
 ## 뽑기
 - 동전 던져 · 주사위 굴려 · 짜장면 짬뽕 중에 골라줘 · 민찬 병규 도윤 동훈 2팀으로 나눠줘 · 로또 번호
@@ -917,6 +993,9 @@ object Kit {
             { interestReply(t) } to "예금·적금 이자 → 앱이 정확히 계산",
             { baseReply(t) } to "진법 바꾸기 → 앱이 정확히 계산",
             { weekReply(t) } to "몇 주차 → 앱이 달력으로 계산",
+            { sciReply(t) } to "공학 계산 → 앱이 정확히 계산",
+            { isaReply(t) } to "표준 대기 → 앱이 공식으로 계산",
+            { batteryReply(t) } to "배터리 용량·반입 기준 → 앱이 계산",
             { moneyReply(t) } to "나누기·비율 → 앱이 정확히 계산",
             { koreanReply(t) } to "숫자 읽기 → 앱이 바로 바꿈",
             { randomReply(t) } to "무작위 뽑기 → 앱이 공정하게 뽑음",

@@ -162,7 +162,7 @@ object PhoneTools {
 
     private fun device(a: Activity, t: String): Act? {
         // 배터리
-        if (has("배터리|배터리|충전\\s*(얼마|몇|상태|됐)|밧데리", t) && !has("오래|아끼|절약|교체|수명|좋은|추천", t)) return Act("배터리", null) {
+        if (has("배터리|배터리|충전\\s*(얼마|몇|상태|됐)|밧데리", t) && !has("오래|아끼|절약|교체|수명|좋은|추천|mah|wh|보조|반입|기내|비행기|드론|몇\\s*분|용량", t)) return Act("배터리", null) {
             val bm = it.getSystemService(android.os.BatteryManager::class.java)
             val pct = bm.getIntProperty(android.os.BatteryManager.BATTERY_PROPERTY_CAPACITY)
             val charging = bm.isCharging
@@ -177,7 +177,7 @@ object PhoneTools {
             }
         }
         // 저장 공간
-        if (has("저장\\s*공간|용량|저장\\s*용량|남은\\s*공간|스토리지", t) && has("얼마|몇|남|확인|알려|어때", t)) return Act("저장 공간", null) {
+        if (has("저장\\s*공간|용량|저장\\s*용량|남은\\s*공간|스토리지", t) && has("얼마|몇|남|확인|알려|어때", t) && !has("배터리|mah|wh|보조|드론|파일\\s*용량|사진\\s*용량", t)) return Act("저장 공간", null) {
             val st = android.os.StatFs(android.os.Environment.getDataDirectory().path)
             val free = st.availableBytes / 1e9; val total = st.totalBytes / 1e9
             "저장 공간은 ${"%.0f".format(total)}GB 중에 ${"%.1f".format(free)}GB 남았어 (${"%.0f".format(free / total * 100)}% 비어 있음)."
