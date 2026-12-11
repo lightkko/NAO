@@ -856,6 +856,30 @@ object Kit {
         return null
     }
 
+    // ═════════ 두 날짜 사이 · 시간 더하기 ═════════
+
+    fun betweenReply(t0: String, today: LocalDate = LocalDate.now()): String? {
+        val t = norm(t0)
+        val ds = Regex("(?:(\\d{4})\\s*년\\s*)?(\\d{1,2})\\s*월\\s*(\\d{1,2})\\s*일").findAll(t).toList()
+        if (ds.size == 2 && has("부터|에서|~|-", t) && has("까지|며칠|몇\\s*일|몇\\s*주|기간|박", t)) {
+            fun dt(m: MatchResult, base: Int) = try { LocalDate.of(m.groupValues[1].toIntOrNull() ?: base, m.groupValues[2].toInt(), m.groupValues[3].toInt()) } catch (_: Throwable) { null }
+            var a = dt(ds[0], today.year) ?: return null
+            if (ds[0].groupValues[1].isEmpty() && a.isBefore(today.minusDays(60))) a = a.plusYears(1)
+            var b = dt(ds[1], ds[1].groupValues[1].toIntOrNull() ?: a.year) ?: return null
+            if (b.isBefore(a) && ds[1].groupValues[1].isEmpty()) b = b.plusYears(1)
+            if (b.isBefore(a)) return null
+            val days = ChronoUnit.DAYS.between(a, b)
+            return "${if (a.year != today.year) "${a.year}년 " else ""}${md(a)}부터 ${md(b)}까지 **${days}일** 차이야 (양쪽 날을 모두 세면 ${days + 1}일" +
+                (if (days in 1..30) ", ${days}박 ${days + 1}일" else "") + ")." + (if (days >= 14) " 약 ${n(Math.round(days / 7.0 * 10) / 10.0)}주." else "")
+        }
+        // '2시간 30분 + 1시간 45분', '1시간 20분 더하기 50분'
+        if (has("\\+|더하기|합치면|더하면", t) && Regex("\\d+\\s*(시간|분)").containsMatchIn(t) && !has("원|%|뒤|후|전", t)) {
+            val parts = t.split(Regex("\\+|더하기|하고|랑")).mapNotNull { durMin(it) }
+            if (parts.size >= 2) return "${parts.joinToString(" + ") { hm(it) }} = **${hm(parts.sum())}**"
+        }
+        return null
+    }
+
     // ═════════ 단가 비교 ('500ml 2000원 1L 3500원 뭐가 싸') ═════════
 
     fun unitPriceReply(t0: String): String? {
@@ -1066,6 +1090,7 @@ object Kit {
             { nowReply(t) } to "지금 시각·날짜 → 앱이 바로 답함",
             { holidayReply(t) } to "공휴일·음력 → 앱이 달력 표로 계산",
             { anniversaryReply(t) } to "기념일 날짜 → 앱이 정확히 계산",
+            { betweenReply(t) } to "날짜 사이·시간 더하기 → 앱이 정확히 계산",
             { worldTimeReply(t) } to "세계 시간 → 앱이 시간대로 계산",
             { timeReply(t) } to "시간 계산 → 앱이 정확히 계산",
             { ageReply(t) } to "나이·띠·별자리 → 앱이 정확히 계산",
