@@ -959,8 +959,8 @@ class MainActivity : Activity() {
         renderAnswer(hi, "$hello\n뭐든 편하게 말해 줘. 폰 조작, 일정, 날씨, 계산, 파일 정리, 조사까지 할 수 있어.")
         // 추천 말 (누르면 바로 보냄)
         val ideas = listOf("오늘 날씨 어때?", "오늘 브리핑 해줘", "할 일 보여줘", "1시간 뒤에 물 마시라고 알려줘",
-            "다음 공휴일 언제야?", "뉴욕 지금 몇 시야?", "점심 8000원 썼어", "이번 달 가계부 보여줘",
-            "출근", "오늘 수업 뭐야?", "설날 언제야?", "짜장면 짬뽕 중에 골라줘",
+            "다음 공휴일 언제야?", "뉴욕 지금 몇 시야?", "청주공항 메타 알려줘", "이번 달 가계부 보여줘",
+            "드론 날려도 돼?", "오늘 수업 뭐야?", "설날 언제야?", "짜장면 짬뽕 중에 골라줘",
             "카톡 뭐 왔어?", "뭐 할 수 있어?", "오늘 뭐 입지?", "예약 목록 보여줘")
         val flow = android.widget.HorizontalScrollView(this).apply { isHorizontalScrollBarEnabled = false }
         val rowsBox = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(38), 0, dp(12), 0) }
@@ -1663,6 +1663,25 @@ class MainActivity : Activity() {
                 }
                 localReply(room, t, "알겠어! 매일 ${hours.joinToString(", ") { "${it}시" }}에 '$text' 알려 줄게.\n끄려면 '$what 알림 꺼줘'.", listOf("질문 받음", "습관 알림 ${hours.size}개 예약 (매일)")); refreshPanel(); return
             }
+            // 디데이 알림 (0.4.7): '일본 여행 디데이 전날 알려줘' → 그날(또는 전날) 아침 9시 알림
+            if (Router.has("디데이|기념일|생일", t) && Router.has("전날|하루\\s*전|당일|그날|날\\s*아침|일주일\\s*전|\\d+\\s*일\\s*전", t) && Router.has("알려|알림", t)) {
+                val list = Life.ddays(this)
+                val hit = list.firstOrNull { o -> t.contains(o.getString("name")) } ?: list.firstOrNull { o -> o.getString("name").split(" ").any { w -> w.length >= 2 && t.contains(w) } }
+                if (hit != null) {
+                    val day = Life.nextDate(hit, java.time.LocalDate.now())
+                    val before = when { Router.has("일주일\\s*전", t) -> 7L; Router.has("전날|하루\\s*전", t) -> 1L; else -> Regex("(\\d+)\\s*일\\s*전").find(t)?.groupValues?.get(1)?.toLongOrNull() ?: 0L }
+                    val reply = if (day == null) "그 디데이 날짜를 계산하지 못했어." else {
+                        val at = day.minusDays(before).atTime(9, 0)
+                        if (!at.isAfter(java.time.LocalDateTime.now())) "그 알림 시간(${at.monthValue}월 ${at.dayOfMonth}일 오전 9시)은 이미 지났어."
+                        else {
+                            askNotiPermission()
+                            Reminders.add(this, at, "디데이: ${hit.getString("name")} " + (if (before == 0L) "오늘이야!" else "${before}일 남았어"))
+                            "알겠어! ${Reminders.whenText(at, "")}에 '${hit.getString("name")}' 알려 줄게."
+                        }
+                    }
+                    localReply(room, t, reply, listOf("질문 받음", "디데이 알림 예약")); refreshPanel(); return
+                }
+            }
             // 카드 결제 알림 → 가계부 자동 켜고 끄기
             if (Router.has("카드|결제|은행|페이", t) && Router.has("알림", t) && Router.has("가계부", t) && Router.has("켜|꺼|끄|자동|해\\s*줘|그만|해제", t)) {
                 val on = !Router.has("꺼|끄|그만|해제|하지\\s*마", t)
@@ -1683,7 +1702,7 @@ class MainActivity : Activity() {
                     r.startsWith("출근 기록") -> listOf("퇴근")
                     r.startsWith("퇴근 기록") -> listOf("이번 달 근무 기록 보여줘", "오늘 하루 정리해줘")
                     r.startsWith("시간표에") -> listOf("시간표 보여줘", "수업 알림 켜줘")
-                    r.startsWith("디데이에") -> listOf("디데이 보여줘")
+                    r.startsWith("디데이에") -> listOf("디데이 보여줘", (Regex("넣었어: (.+?) · ").find(r)?.groupValues?.get(1) ?: "디데이") + " 디데이 전날 알려줘")
                     r.startsWith("기록했어!") -> listOf("오늘 하루 정리해줘")
                     else -> emptyList()
                 }
