@@ -304,7 +304,7 @@ class ReminderReceiver : BroadcastReceiver() {
         val id = intent.getIntExtra("id", 0)
         val item = Reminders.get(ctx, id)
         val msg = item?.msg ?: intent.getStringExtra("msg") ?: "알림"
-        if (item != null && (item.kind == "task" || item.kind == "brief")) {
+        if (item != null && (item.kind == "task" || item.kind == "brief" || item.kind == "rain")) {
             // 나오가 일해야 하는 예약: 깨어 있는 서비스에게 맡긴다
             try {
                 ctx.startForegroundService(Intent(ctx, NaoService::class.java).setAction(NaoService.ACTION_TASK)

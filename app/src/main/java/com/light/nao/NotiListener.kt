@@ -17,6 +17,23 @@ import java.io.File
  */
 class NotiListener : NotificationListenerService() {
 
+    override fun onListenerConnected() {
+        super.onListenerConnected()
+        instance = this
+        // 0.4.3: 켠 순간 알림창에 이미 있는 알림도 모아 둔다 (켜자마자 물으면 '알림이 없어'라고 하던 문제)
+        snapshot()
+    }
+
+    override fun onListenerDisconnected() {
+        if (instance === this) instance = null
+        super.onListenerDisconnected()
+    }
+
+    /** 지금 알림창에 떠 있는 알림을 모두 기록 */
+    fun snapshot() {
+        try { activeNotifications?.sortedBy { it.postTime }?.forEach { onNotificationPosted(it) } } catch (_: Throwable) {}
+    }
+
     override fun onNotificationPosted(sbn: StatusBarNotification) {
         try {
             if (sbn.packageName == packageName || sbn.isOngoing) return
@@ -33,6 +50,12 @@ class NotiListener : NotificationListenerService() {
 
     companion object {
         private const val MAX = 400
+        @Volatile var instance: NotiListener? = null
+
+        /** 물어볼 때 알림창에 있는 것도 한 번 더 모은다 */
+        fun refresh(ctx: Context) {
+            instance?.snapshot() ?: try { NotificationListenerService.requestRebind(ComponentName(ctx, NotiListener::class.java)) } catch (_: Throwable) {}
+        }
         private fun file(ctx: Context) = File(ctx.filesDir, "notifications.json")
         private val lock = Any()
 
@@ -45,9 +68,9 @@ class NotiListener : NotificationListenerService() {
         fun add(ctx: Context, app: String, title: String, body: String, time: Long) = synchronized(lock) {
             val a = try { JSONArray(file(ctx).takeIf { it.exists() }?.readText() ?: "[]") } catch (_: Throwable) { JSONArray() }
             // 같은 알림이 고쳐져서 다시 오면 한 번만
-            if (a.length() > 0) {
-                val last = a.getJSONObject(a.length() - 1)
-                if (last.optString("app") == app && last.optString("title") == title && last.optString("body") == body) return@synchronized
+            for (i in maxOf(0, a.length() - 40) until a.length()) {
+                val o = a.getJSONObject(i)
+                if (o.optString("app") == app && o.optString("title") == title && o.optString("body") == body) return@synchronized
             }
             a.put(JSONObject().put("app", app).put("title", title).put("body", body).put("time", time))
             val keep = JSONArray()

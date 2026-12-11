@@ -73,7 +73,29 @@ class NaoService : Service() {
     private val bg = java.util.concurrent.Executors.newSingleThreadExecutor()
     private val main = android.os.Handler(android.os.Looper.getMainLooper())
 
+    /** 0.4.3: '비 오면 알려줘' — 두뇌 없이 날씨 숫자만 보고, 비·눈 소식이 있을 때만 알림 */
+    private fun rainCheck(prompt: String) {
+        Thread {
+            val prefs = getSharedPreferences("nao", MODE_PRIVATE)
+            val r = try { Weather.findPlace(this, prompt.ifBlank { prefs.getString("briefCity", "") ?: "" })?.let { Weather.fetch(it) } } catch (_: Throwable) { null }
+            val today = r?.days?.firstOrNull()
+            val wetHour = r?.hours?.take(18)?.firstOrNull { it.rain >= 50 || Weather.isWet(it.code) || Weather.isSnow(it.code) }
+            if (r != null && today != null && (today.rain >= 50 || wetHour != null)) {
+                val snow = Weather.isSnow(today.code) || (wetHour != null && Weather.isSnow(wetHour.code))
+                val whenTxt = wetHour?.let { h -> val hr = h.time.hour; " ${if (hr < 12) "오전" else "오후"} ${if (hr % 12 == 0) 12 else hr % 12}시쯤부터" } ?: ""
+                val body = "${r.place.name} 오늘$whenTxt ${if (snow) "눈" else "비"} 소식이 있어 (확률 ${maxOf(today.rain, wetHour?.rain ?: 0)}%). 우산 챙겨!"
+                Reminders.notify(this, Reminders.CHANNEL_DONE, 3500 + (System.currentTimeMillis() % 500).toInt(), if (snow) "나오: 오늘 눈 와요" else "나오: 오늘 비 와요", body)
+                val p = getSharedPreferences("nao_tasks", MODE_PRIVATE)
+                val arr = try { org.json.JSONArray(p.getString("results", "[]")) } catch (_: Throwable) { org.json.JSONArray() }
+                arr.put(org.json.JSONObject().put("title", "비 알림").put("prompt", "비 오면 알려 주기").put("text", body).put("time", System.currentTimeMillis()))
+                p.edit().putString("results", arr.toString()).apply()
+            }
+            main.post { if (!getSharedPreferences("nao", MODE_PRIVATE).getBoolean("keepAwake", true)) { stopForeground(STOP_FOREGROUND_REMOVE); stopSelf() } }
+        }.start()
+    }
+
     private fun runTask(kind: String, prompt: String, msg: String, attempt: Int) {
+        if (kind == "rain") { rainCheck(prompt); return }
         val prefs = getSharedPreferences("nao", MODE_PRIVATE)
         val store = try { Store(this) } catch (_: Throwable) { null }
         val sys = NaoBrain.buildPrompt(store?.memoryText() ?: "", store?.skills ?: emptyList(), prefs.getString("style", "") ?: "")

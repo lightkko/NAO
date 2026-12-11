@@ -137,6 +137,18 @@ class MainActivity : Activity() {
     private lateinit var fileChipText: TextView
     private lateinit var micIcon: ImageView
     private lateinit var jumpBtn: FrameLayout
+    private lateinit var quoteBar: LinearLayout
+    private lateinit var quoteText: TextView
+    private var quoted: String? = null
+
+    /** 나오의 어떤 답에 이어서 물을지 (메신저 '답장') */
+    private fun setQuote(raw: String?) {
+        quoted = raw
+        if (raw == null) { quoteBar.visibility = View.GONE; return }
+        quoteText.text = "나오에게 답장: " + raw.replace(Regex("[#*`|>]"), "").replace(Regex("\\s+"), " ").trim().take(120)
+        quoteBar.visibility = View.VISIBLE
+        openKeyboard()
+    }
     private var stickBottom = true
     @Volatile private var touchingChat = false
     /** 음성 대화: 답을 읽어 주고 다시 듣기를 되풀이 */
@@ -477,6 +489,19 @@ class MainActivity : Activity() {
         fileChip.setOnClickListener { setFile(null) }
         attachRow.addView(fileChip, FrameLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT))
         composer.addView(attachRow, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
+        // 답장(인용) 막대: '이 답에 이어서 묻기'를 누르면 보임
+        quoteBar = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL
+            background = rounded(BLUE_SOFT, 12)
+            setPadding(dp(12), dp(8), dp(6), dp(8))
+            visibility = View.GONE
+        }
+        quoteText = text("", 13f, TEXT, fRegular, 1.3f).apply { maxLines = 2; ellipsize = TextUtils.TruncateAt.END }
+        quoteBar.addView(View(this).apply { setBackgroundColor(BLUE) }, LinearLayout.LayoutParams(dp(3), MATCH_PARENT).apply { rightMargin = dp(8) })
+        quoteBar.addView(quoteText, LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f))
+        quoteBar.addView(icon(R.drawable.ic_close, SUB, 16).apply { setPadding(dp(6), dp(6), dp(6), dp(6)); setOnClickListener { setQuote(null) } },
+            LinearLayout.LayoutParams(dp(30), dp(30)))
+        composer.addView(quoteBar, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { leftMargin = dp(46); rightMargin = dp(46); bottomMargin = dp(6) })
         val row = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.BOTTOM }
         composer.addView(row, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
         // [+]
@@ -1410,6 +1435,8 @@ class MainActivity : Activity() {
         setImage(null)
         val file = pickedFile
         setFile(null)
+        val quote = quoted
+        if (quote != null) setQuote(null)
         val room = store.current
         clearWelcomeIfAny()
 
@@ -1429,7 +1456,7 @@ class MainActivity : Activity() {
             }
         }
 
-        val plain = image == null && file == null
+        val plain = image == null && file == null && quote == null
         val prevShort = lastPlain
         lastPlain = if (plain) t else null
         // '다시', '한 번 더' → 방금 한 폰 조작을 다시
@@ -1444,6 +1471,19 @@ class MainActivity : Activity() {
         }
         // 폰 조작 (손전등, 타이머, 알람, 전화, 문자, 길찾기, 캘린더, 배터리, 소리, 음악, 번호, 위치)
         if (plain) PhoneTools.matchEarly(this, t)?.let { handleAct(t, it); return }
+        // 비 알림 (0.4.3): '비 오면 알려줘' → 매일 아침(또는 말한 시간) 날씨를 보고 비·눈 소식이 있을 때만 알림
+        if (plain && Router.has("(비|눈)\\s*(오면|올 ?것 ?같으면|올 ?때|오는 ?날|소식 ?있으면|예보 ?있으면)", t) && Router.has("알려|말해|알림|깨워", t)) {
+            askNotiPermission(); keepAwake()
+            val w = Reminders.parseTime(t)
+            var at = w?.at ?: java.time.LocalDate.now().atTime(7, 0)
+            if (!at.isAfter(java.time.LocalDateTime.now())) at = at.plusDays(1)
+            val repeat = w?.repeat?.ifEmpty { null } ?: if (Router.has("내일|오늘|이번", t) && !Router.has(Router.REPEAT, t)) "" else "daily"
+            val city = Weather.cityIn(t) ?: ""
+            Reminders.add(this, at, "비 오면 알려 주기" + if (city.isNotEmpty()) " ($city)" else "", kind = "rain", repeat = repeat, prompt = city)
+            val reply = "알겠어! ${Reminders.whenText(at, repeat)}에 ${if (city.isNotEmpty()) "$city " else ""}날씨를 보고, 비나 눈 소식이 있을 때만 알려 줄게. (맑은 날엔 조용히 있을게)\n취소하려면 '예약 목록'에서 번호로 지우면 돼."
+            localReply(room, t, reply, listOf("질문 받음", "비 알림 예약 → ${Reminders.whenText(at, repeat)}"))
+            return
+        }
         // 예약 작업: 정해진 시간에 나오가 찾아보고 알려 준다 (매일 아침 날씨 등)
         if (plain && Router.isScheduledTask(t)) Reminders.parseTime(t)?.let { w ->
             askNotiPermission(); keepAwake()
@@ -1468,6 +1508,20 @@ class MainActivity : Activity() {
                 (lastTopic == "todo" && System.currentTimeMillis() - lastTopicTime < 10 * 60_000)
             val todoFollow = todoTalk && t.length <= 16 &&
                 Router.has("^(뭔데|뭐야|뭐|뭐지|그게 뭔데|뭐 ?남았|뭐가 ?남았|남은 ?(게|거|것)|남은게|뭐 ?있|보여|할 ?일|아니 ?할 ?일)", t.trim())
+            // 시간이 붙은 할 일: '내일 3시까지 과제 제출 할 일 추가' → 할 일 + 그 시간에 알림
+            if (Router.has("할\\s*일|할일", t) && Router.has("추가|넣어|등록", t)) Reminders.parseTime(t)?.let { w ->
+                val what = w.rest.replace(Regex("할\\s*일(에|로|\\s*목록에)?|할일|추가해?\\s*줘?|넣어\\s*줘?|등록해?\\s*줘?|까지|에서|[:：]"), " ")
+                    .replace(Regex("\\s+(을|를)\\s*$"), "").replace(Regex("\\s+"), " ").trim()
+                if (what.isNotEmpty()) {
+                    Todo.add(this, "todo", what)
+                    askNotiPermission()
+                    Reminders.add(this, w.at, what, repeat = w.repeat)
+                    val reply = "할 일에 '$what' 넣었어. ${Reminders.whenText(w.at, w.repeat)}에 알림도 줄게."
+                    localReply(room, t, reply, listOf("질문 받음", "시간 있는 할 일 → 할 일 + 알림 예약")); refreshPanel()
+                    lastLocalKind = "todo"; lastLocalTime = System.currentTimeMillis(); lastTopic = "todo"; lastTopicTime = lastLocalTime
+                    return
+                }
+            }
             (Todo.handle(this, t) ?: if (todoFollow) Todo.handle(this, "할 일 보여줘") else null)?.let {
                 val b = localReply(room, t, it, listOf("질문 받음", "할 일·메모로 판단 → 앱이 바로 처리")); refreshPanel()
                 lastLocalKind = "todo"; lastLocalTime = System.currentTimeMillis()
@@ -1515,7 +1569,8 @@ class MainActivity : Activity() {
         var toBrain = t
         if (toBrain.isEmpty()) toBrain = if (file != null) "이 파일 내용을 정리해 줘." else "이 사진에 대해 설명해 줘."
         if (file != null) toBrain = "[첨부 파일: ${file.name}]\n${file.text}\n\n[요청]\n$toBrain"
-        val shown = if (file != null) (t + "\n(파일: ${file.name})").trim() else t
+        if (quote != null) toBrain = "[사용자가 가리킨 나오의 앞 답]\n${quote.take(1500)}\n\n[그 답에 대한 사용자 말]\n$toBrain"
+        val shown = if (file != null) (t + "\n(파일: ${file.name})").trim() else if (quote != null) "↳ " + quote.replace(Regex("[#*`|>]"), "").replace(Regex("\\s+"), " ").trim().take(40) + "…\n" + t else t
         val format = Router.fileFormat(t)
 
         addUserBubble(shown, image = image)
@@ -2540,9 +2595,15 @@ if(btn){btn.click();return 'click';}return 'none';})()""", null)
         when {
             head.startsWith("끝") -> agentFinish(box, arg.ifEmpty { "다 했어." }, done, finished = true)
             head.startsWith("열기") -> {
-                var u = arg.trim()
+                var u = arg.trim().trim('"', '\'', '<', '>', '(', ')')
                 if (u.isEmpty()) return bad("주소 없음")
                 if (!u.startsWith("http")) u = "https://$u"
+                // 0.4.3: 진짜 주소가 아니면(한글·띄어쓰기·점 없는 이름) 열지 말고 네이버에서 찾는다
+                val host = try { android.net.Uri.parse(u).host ?: "" } catch (_: Throwable) { "" }
+                if (!host.matches(Regex("[A-Za-z0-9.-]+\\.[A-Za-z]{2,}")) || u.contains(' ')) {
+                    val q = arg.replace(Regex("^https?://"), "").trim()
+                    u = "https://m.search.naver.com/search.naver?query=" + android.net.Uri.encode(q)
+                }
                 wv.loadUrl(u); next("열기 $u")
             }
             head.startsWith("누르기") -> {
@@ -2785,6 +2846,7 @@ if(btn){btn.click();return 'click';}return 'none';})()""", null)
             }), LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { topMargin = dp(8) })
             refreshButtons(); return
         }
+        NotiListener.refresh(this)
         val app = NotiListener.appWord(t)
         val hours = if (Router.has("오늘", t)) java.time.LocalTime.now().hour.coerceAtLeast(1) else if (Router.has("어제", t)) 36 else 12
         val list = NotiListener.recent(this, hours, app)
@@ -3224,6 +3286,7 @@ function runJs(id, code){ var out=[]; var log=console.log; console.log=function(
 
     private fun answerMenu(raw: String, wrap: LinearLayout) {
         sheet("이 답으로") { box, d ->
+            box.addView(sheetRow("이 답에 이어서 묻기", "메신저 답장처럼 이 답을 가리키고 물어요", R.drawable.ic_refresh) { d.dismiss(); setQuote(raw) })
             box.addView(sheetRow("복사", null, R.drawable.ic_copy) { d.dismiss(); copy(raw) })
             box.addView(sheetRow("읽어 주기", null, R.drawable.ic_speaker) { d.dismiss(); speak(raw) })
             box.addView(sheetRow("다시 답하기", "마지막 답만 다시 받을 수 있어요", R.drawable.ic_refresh) { d.dismiss(); regenerate(wrap) })
@@ -3676,6 +3739,14 @@ function runJs(id, code){ var out=[]; var log=console.log; console.log=function(
             box.addView(sheetRow("아침 브리핑", if (prefs.getInt("briefId", 0) != 0) "켜짐 · 매일 오전 ${prefs.getInt("briefHour", 8)}시" else "꺼짐", R.drawable.ic_bell) { d.dismiss(); briefSheet() })
             box.addView(sheetRow("말투", (prefs.getString("style", "") ?: "").ifEmpty { "기본" }, R.drawable.ic_skill) { d.dismiss(); styleSheet() })
             box.addView(sheetRow("목소리", "읽어 주기 빠르기·높낮이, 음성 대화", R.drawable.ic_speaker) { d.dismiss(); voiceSheet() })
+            val fast = prefs.getBoolean("fastMtp", false)
+            box.addView(sheetRow("빠른 답 (실험)", if (fast) "켜짐 · 여러 글자를 미리 짐작해서 더 빨리 답해요 (두뇌를 다시 깨움)" else "꺼짐 · 켜면 답이 더 빨라질 수 있어요. 문제 생기면 다시 끄면 돼요", R.drawable.ic_logo) {
+                d.dismiss()
+                if (NaoBrain.busy || agentRunning || NaoBrain.state == NaoBrain.State.LOADING) { toast("지금 하는 일이 끝난 뒤에 바꿀 수 있어요"); return@sheetRow }
+                prefs.edit().putBoolean("fastMtp", !fast).apply()
+                status.text = "다시 깨우는 중"
+                NaoBrain.unload { ui.post { startBrain() } }
+            })
             val auto = prefs.getBoolean("autoRun", true)
             box.addView(sheetRow("파이썬 코드 바로 실행", if (auto) "켜짐 · 답의 파이썬 코드를 돌려서 결과까지 보여 줘요" else "꺼짐 · '실행'을 눌러야 돌려요", R.drawable.ic_refresh) {
                 prefs.edit().putBoolean("autoRun", !auto).apply(); d.dismiss(); settingsSheet()
