@@ -1701,6 +1701,23 @@ class MainActivity : Activity() {
             toBrain = "[사용자의 할 일 목록 (앱에 저장된 진짜 목록)]\n" + (if (open.isEmpty()) "(남은 할 일 없음)" else open.joinToString("\n") { "- " + it.text }) + "\n\n[사용자 말]\n" + toBrain
             proc.add("할 일 목록 ${open.size}개를 같이 줌")
         }
+        // 내 기록을 두뇌에게 (0.4.7): 돈 고민엔 가계부, 계획 짜기엔 시간표·디데이
+        if (plain) try {
+            if (Router.has("돈|지출|소비|절약|아껴|아끼|예산|용돈|생활비|과소비|많이\\s*썼", t) && Life.ledger(this).isNotEmpty() && !Router.has("환율|주식|코인", t)) {
+                toBrain = "[사용자의 가계부 (앱에 적힌 진짜 기록)]\n" + Life.summary(this, "이번 달", java.time.LocalDate.now(), table = false) + "\n\n[사용자 말]\n" + toBrain
+                proc.add("가계부 기록을 같이 줌")
+            }
+            if (Router.has("공부\\s*계획|시험\\s*(계획|준비)|계획\\s*(짜|세워)|스케줄\\s*(짜|정리)|시간\\s*관리|일정\\s*짜", t)) {
+                val cls = Life.classes(this)
+                val dd = Life.soonDdays(this)
+                if (cls.isNotEmpty() || dd.isNotEmpty()) {
+                    val days = "월화수목금토일"
+                    toBrain = "[사용자의 시간표·디데이 (앱 기록)]\n" + cls.joinToString("\n") { c -> "- ${days[(c.getLong("day") - 1).toInt()]} ${c.getLong("start") / 60}:${"%02d".format(c.getLong("start") % 60)} ${c.getString("name")}" } +
+                        (if (dd.isNotEmpty()) "\n" + dd.joinToString("\n") { "- $it" } else "") + "\n\n[사용자 말]\n" + toBrain
+                    proc.add("시간표 ${cls.size}개·디데이 ${dd.size}개를 같이 줌")
+                }
+            }
+        } catch (_: Throwable) {}
         // 영어 글 쉽게 (0.4.7): 영어가 많거나 '해석해줘'면 한국어로 옮기고 어려운 단어 뜻도
         run {
             val latin = t.count { it in 'a'..'z' || it in 'A'..'Z' }
@@ -4485,7 +4502,9 @@ function runJs(id, code){ var out=[]; var log=console.log; console.log=function(
         }
         foot.addView(footRow(R.drawable.ic_check, "할 일", Todo.open(this).size.toString()) { closePanel(); todoSheet("todo") })
         foot.addView(footRow(R.drawable.ic_file, "메모", Todo.list(this, "note").size.toString()) { closePanel(); todoSheet("note") })
-        foot.addView(footRow(R.drawable.ic_file, "가계부", null) { closePanel(); input.setText("이번 달 가계부 보여줘"); onSendOrStop() })
+        val spent = try { Life.ledger(this).filter { !it.optBoolean("inc") }.filter { val d = java.time.Instant.ofEpochMilli(it.getLong("at")).atZone(java.time.ZoneId.systemDefault()).toLocalDate(); d.year == java.time.LocalDate.now().year && d.monthValue == java.time.LocalDate.now().monthValue }.sumOf { it.getLong("amt") } } catch (_: Throwable) { 0L }
+        foot.addView(footRow(R.drawable.ic_file, "가계부", if (spent > 0) Kit.n(spent) + "원" else null) { closePanel(); input.setText("이번 달 가계부 보여줘"); onSendOrStop() })
+        foot.addView(footRow(R.drawable.ic_bell, "디데이", Life.ddays(this).size.takeIf { it > 0 }?.toString()) { closePanel(); input.setText("디데이 보여줘"); onSendOrStop() })
         foot.addView(footRow(R.drawable.ic_check, "근무 기록", if (Life.shifts(this).any { it.optLong("end") == 0L }) "출근 중" else null) { closePanel(); input.setText("이번 달 근무 기록 보여줘"); onSendOrStop() })
         foot.addView(footRow(R.drawable.ic_bell, "시간표", Life.classes(this).size.toString()) { closePanel(); input.setText("시간표 보여줘"); onSendOrStop() })
         foot.addView(footRow(R.drawable.ic_globe, "브라우저 (로그인해 두기)", null) { closePanel(); openBrowser() })

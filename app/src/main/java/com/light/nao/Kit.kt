@@ -708,6 +708,39 @@ object Kit {
         return null
     }
 
+    // ═════════ 지금 몇 시 · 오늘 날짜 · 잠 계산 ═════════
+
+    fun nowReply(t0: String, now: LocalDateTime = LocalDateTime.now()): String? {
+        val t = norm(t0)
+        if (has("뉴욕|런던|도쿄|파리|미국|일본|중국|영국|시차|현지", t)) return null
+        if (Regex("^(지금|현재|혹시)?\\s*(몇\\s*시|몇시|시간)\\s*(야|이야|지|돼|됐어|알려\\s*줘?|인지\\s*알려\\s*줘?|예요|에요|임)?$").matches(t))
+            return "지금은 **${clock(now.toLocalTime())}**이야. (${now.monthValue}월 ${now.dayOfMonth}일 ${wd(now.toLocalDate())})"
+        if (Regex("^(오늘|지금)\\s*(은|이)?\\s*(며칠|몇\\s*일|날짜|무슨\\s*요일|몇\\s*월\\s*며칠|무슨\\s*날)\\s*(이야|야|이지|지|인지|알려\\s*줘?|예요|에요)?$").matches(t) ||
+            Regex("^(오늘\\s*)?(날짜|요일)\\s*(알려\\s*줘?|뭐야|좀)$").matches(t)) {
+            val d = now.toLocalDate()
+            val l = solarToLunar(d)
+            val h = holidays(d.year).firstOrNull { it.date == d }
+            return "오늘은 **${ymd(d)}**이야." + (if (l != null) " (음력 ${if (l.leap) "윤" else ""}${l.m}월 ${l.d}일)" else "") + (if (h != null) " 오늘은 ${h.name}!" else "")
+        }
+        // 잠 계산: '7시에 일어나려면 몇 시에 자야 해', '지금 자면 몇 시에 일어나'
+        if (has("일어나|기상", t) && has("자야|잠들|누워야|자면", t)) {
+            val m = Regex("(오전|아침|새벽)?\\s*(\\d{1,2})\\s*시\\s*(?:(\\d{1,2})\\s*분|(반))?\\s*(?:에)?\\s*(?:일어나|기상)").find(t)
+            if (m != null && has("몇\\s*시|언제", t)) {
+                var h = m.groupValues[2].toInt(); val mi = m.groupValues[3].toIntOrNull() ?: if (m.groupValues[4].isNotEmpty()) 30 else 0
+                if (h == 12 && m.groupValues[1].isNotEmpty()) h = 0
+                val wake = LocalTime.of(h % 24, mi)
+                val opts = listOf(6, 5, 4).map { c -> wake.minusMinutes(c * 90L + 15) }
+                return "${clock(wake)}에 개운하게 일어나려면 이 시간에 누워 봐 (잠드는 데 15분, 잠 한 바퀴 90분 기준):\n" +
+                    opts.mapIndexed { i, x -> "- **${clock(x)}** (${listOf(6, 5, 4)[i]}바퀴, ${listOf(9, 7.5, 6)[i]}시간)" }.joinToString("\n")
+            }
+            if (has("지금\\s*자면|지금\\s*누우면", t)) {
+                val base = now.toLocalTime().plusMinutes(15)
+                return "지금 자면 이 시간에 일어나면 개운해 (90분 잠 바퀴 기준):\n" + listOf(4, 5, 6).joinToString("\n") { c -> "- **${clock(base.plusMinutes(c * 90L))}** (${c}바퀴)" }
+            }
+        }
+        return null
+    }
+
     // ═════════ 진법 · 몇 주차 ═════════
 
     fun baseReply(t0: String): String? {
@@ -870,6 +903,7 @@ object Kit {
     fun reply(t: String): Pair<String, String>? {
         if (t.length > 300) return null
         val r = listOf<Pair<() -> String?, String>>(
+            { nowReply(t) } to "지금 시각·날짜 → 앱이 바로 답함",
             { holidayReply(t) } to "공휴일·음력 → 앱이 달력 표로 계산",
             { worldTimeReply(t) } to "세계 시간 → 앱이 시간대로 계산",
             { timeReply(t) } to "시간 계산 → 앱이 정확히 계산",
