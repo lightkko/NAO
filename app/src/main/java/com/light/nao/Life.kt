@@ -140,6 +140,17 @@ object Life {
                 return "방금 적은 '${last.getString("memo")} ${w(last.getLong("amt"))}'을 지웠어."
             }
         }
+        // 전부 지우기 (한 번 더 물어봄)
+        if (pendingClear == "ledger") {
+            pendingClear = null
+            if (has("^(응|ㅇㅇ|ㅇ|어|웅|그래|네|예|지워|ok|오케이)$", t)) { val k = ledger(ctx).size; save(ctx, "ledger", emptyList()); return "가계부 ${k}건을 모두 지웠어." }
+        }
+        if (isLedger && has("다\\s*지워|전부\\s*지워|모두\\s*지워|초기화|싹\\s*지워|전체\\s*삭제", t)) {
+            val k = ledger(ctx).size
+            if (k == 0) return "가계부가 이미 비어 있어."
+            pendingClear = "ledger"
+            return "가계부 ${k}건을 모두 지울까? 되돌릴 수 없어. 지우려면 '응'이라고 해 줘. (백업은 '내 기록 백업해줘')"
+        }
         // 지난달과 비교
         if ((isLedger || has("썼|지출|돈", t)) && has("지난\\s*달|저번\\s*달", t) && has("비교|보다|대비|차이|더\\s*썼|덜\\s*썼|많이|적게", t)) {
             val d = today.dayOfMonth
@@ -465,7 +476,7 @@ object Life {
 
     private fun dayName(d: Long) = "${DAYS[(d - 1).toInt()]}요일"
 
-    var pendingClear = false
+    var pendingClear: String? = null
 
     fun timetableHandle(ctx: Context, t0: String, now: LocalDateTime = LocalDateTime.now()): String? {
         val t = norm(t0)

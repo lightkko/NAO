@@ -1641,6 +1641,28 @@ class MainActivity : Activity() {
                 }
                 localReply(room, t, reply, listOf("질문 받음", "수업 알림 → 시간표로 매주 알림 예약")); refreshPanel(); return
             }
+            // 습관 알림 (0.4.7): '물 알림 켜줘', '스트레칭 알림 1시간마다' → 오전 9시~오후 9시 사이 매일 반복
+            Regex("(물|스트레칭|눈\\s*휴식|자세|일어나기|환기)\\s*(?:마시기|하기)?\\s*알림").find(t)?.let { hm ->
+                if (!Router.has("켜|꺼|끄|해\\s*줘|설정|맞춰|그만|해제|마다", t)) return@let
+                val what = hm.groupValues[1].replace(Regex("\\s+"), " ")
+                val tag = "습관 알림: $what"
+                val old = Reminders.all(this).filter { it.msg.startsWith(tag) }
+                old.forEach { Reminders.remove(this, it.id) }
+                if (Router.has("꺼|끄|그만|해제|없애", t)) {
+                    localReply(room, t, if (old.isEmpty()) "켜져 있는 $what 알림이 없어." else "$what 알림 ${old.size}개를 껐어.", listOf("질문 받음", "습관 알림 끄기")); refreshPanel(); return
+                }
+                val every = (Regex("(\\d+)\\s*시간\\s*마다").find(t)?.groupValues?.get(1)?.toIntOrNull() ?: if (Router.has("한\\s*시간\\s*마다|매\\s*시간", t)) 1 else 2).coerceIn(1, 6)
+                askNotiPermission()
+                val now = java.time.LocalDateTime.now()
+                val hours = (9..21 step every).toList()
+                val text = mapOf("물" to "물 한 잔 마실 시간이야", "스트레칭" to "잠깐 일어나서 스트레칭하자", "자세" to "허리 펴고 자세 바르게", "일어나기" to "잠깐 일어나서 걷자", "환기" to "창문 열고 환기하자").entries.firstOrNull { what.startsWith(it.key) }?.value ?: "눈 쉬게 먼 곳 20초 보기"
+                hours.forEach { h ->
+                    var at = now.toLocalDate().atTime(h, 0)
+                    if (!at.isAfter(now)) at = at.plusDays(1)
+                    Reminders.add(this, at, "$tag · $text", repeat = "daily")
+                }
+                localReply(room, t, "알겠어! 매일 ${hours.joinToString(", ") { "${it}시" }}에 '$text' 알려 줄게.\n끄려면 '$what 알림 꺼줘'.", listOf("질문 받음", "습관 알림 ${hours.size}개 예약 (매일)")); refreshPanel(); return
+            }
             // 카드 결제 알림 → 가계부 자동 켜고 끄기
             if (Router.has("카드|결제|은행|페이", t) && Router.has("알림", t) && Router.has("가계부", t) && Router.has("켜|꺼|끄|자동|해\\s*줘|그만|해제", t)) {
                 val on = !Router.has("꺼|끄|그만|해제|하지\\s*마", t)
