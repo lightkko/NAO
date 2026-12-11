@@ -25,7 +25,7 @@ object Aviation {
 
     private val METAR_RE = Regex("\\b([A-Z]{4})\\s+(\\d{2})(\\d{2})(\\d{2})Z\\b[^\\n]*")
 
-    fun isMetar(t: String) = METAR_RE.containsMatchIn(t) ||
+    fun isMetar(t: String) = isTaf(t) || METAR_RE.containsMatchIn(t) ||
         (has("metar|메타|항공\\s*기상|공항\\s*(날씨|기상)|활주로\\s*바람|qnh", t) && icaoIn(t) != null)
 
     fun icaoIn(t: String): String? {
@@ -62,6 +62,23 @@ object Aviation {
         val kst = obs?.withZoneSameInstant(ZoneId.of("Asia/Seoul"))
         val out = mutableListOf<String>()
         out.add("**$name 항공 기상** (" + (if (kst != null) "한국 시각 ${kst.dayOfMonth}일 ${Kit.clock(kst.toLocalTime())} 관측" else "관측 ${day}일 ${hh}:${"%02d".format(mm)}Z") + ")")
+        val (lines, windMs) = tokens(toks)
+        out.addAll(lines)
+        windMs?.let { w ->
+            out.add(when {
+                w >= 10 -> "\n드론: 바람이 아주 세서(${"%.0f".format(w)}m/s) 날리면 안 돼."
+                w >= 7 -> "\n드론: 바람이 세서(${"%.0f".format(w)}m/s) 작은 드론은 위험해."
+                w >= 4 -> "\n드론: 바람이 조금 있어(${"%.0f".format(w)}m/s). 조심해서 날려."
+                else -> "\n드론: 바람은 약해(${"%.0f".format(w)}m/s). 공항 근처는 비행 금지 구역이니 꼭 허가부터!"
+            })
+        }
+        out.add("\n원문: `${m.value.trim()}`")
+        return out.joinToString("\n")
+    }
+
+    /** METAR·TAF 공통: 낱말 묶음 → 한국어 줄들과 바람(m/s) */
+    private fun tokens(toks: List<String>, stopAtTrend: Boolean = true): Pair<List<String>, Double?> {
+        val out = mutableListOf<String>()
         var windMs: Double? = null
         var tail = false
         for (tk in toks) {
@@ -104,20 +121,11 @@ object Aviation {
                 Regex("^Q\\d{4}$").matches(tk) -> out.add("- 기압(QNH): ${tk.drop(1).toInt()}hPa (약 ${"%.2f".format(tk.drop(1).toInt() / 33.8639)}inHg)")
                 Regex("^A\\d{4}$").matches(tk) -> out.add("- 기압(고도계): ${tk.substring(1, 3)}.${tk.substring(3)}inHg (약 ${Math.round(tk.drop(1).toInt() / 100.0 * 33.8639)}hPa)")
                 tk == "NOSIG" -> { out.add("- 앞으로 2시간 큰 변화 없음 (NOSIG)"); tail = true }
-                tk == "BECMG" || tk == "TEMPO" -> { out.add("- 앞으로 바뀔 예정 있음 ($tk 뒤 내용 참고)"); tail = true }
+                (tk == "BECMG" || tk == "TEMPO") && stopAtTrend -> { out.add("- 앞으로 바뀔 예정 있음 ($tk 뒤 내용 참고)"); tail = true }
                 tk == "RMK" -> tail = true
             }
         }
-        windMs?.let { w ->
-            out.add(when {
-                w >= 10 -> "\n드론: 바람이 아주 세서(${"%.0f".format(w)}m/s) 날리면 안 돼."
-                w >= 7 -> "\n드론: 바람이 세서(${"%.0f".format(w)}m/s) 작은 드론은 위험해."
-                w >= 4 -> "\n드론: 바람이 조금 있어(${"%.0f".format(w)}m/s). 조심해서 날려."
-                else -> "\n드론: 바람은 약해(${"%.0f".format(w)}m/s). 공항 근처는 비행 금지 구역이니 꼭 허가부터!"
-            })
-        }
-        out.add("\n원문: `${m.value.trim()}`")
-        return out.joinToString("\n")
+        return out to windMs
     }
 
     private fun compass(d: Int): String {
@@ -125,8 +133,82 @@ object Aviation {
         return names[((d % 360) / 22.5 + 0.5).toInt() % 16] + "쪽"
     }
 
+    // ───── TAF (공항 예보) ─────
+
+    fun isTaf(t: String) = Regex("\\bTAF\\s+[A-Z]{4}\\b").containsMatchIn(t) || (has("taf|타프|공항\\s*예보|항공\\s*예보|터미널\\s*예보", t) && icaoIn(t.replace(Regex("(?i)taf"), "")) != null)
+
+    fun fetchTaf(icao: String): String? = try {
+        val c = URL("https://aviationweather.gov/api/data/taf?ids=$icao&format=raw").openConnection() as HttpURLConnection
+        c.connectTimeout = 8000; c.readTimeout = 10000
+        c.setRequestProperty("User-Agent", "NAO-android")
+        c.inputStream.bufferedReader().use { it.readText() }.trim().ifEmpty { null }
+    } catch (_: Throwable) { null }
+
+    private fun ddhh(s: String, now: ZonedDateTime): String {
+        // '1106' → 11일 06Z → 한국 시각
+        if (s.length < 4) return s
+        val d = s.substring(0, 2).toIntOrNull() ?: return s; val h = s.substring(2, 4).toIntOrNull() ?: return s
+        val utc = now.withZoneSameInstant(ZoneId.of("UTC"))
+        return try {
+            var z = ZonedDateTime.of(utc.year, utc.monthValue, d, 0, 0, 0, 0, ZoneId.of("UTC")).plusHours(h.toLong())
+            if (z.isBefore(utc.minusDays(10))) z = z.plusMonths(1)
+            val k = z.withZoneSameInstant(ZoneId.of("Asia/Seoul"))
+            "${k.dayOfMonth}일 ${Kit.clock(k.toLocalTime())}"
+        } catch (_: Throwable) { s }
+    }
+
+    fun decodeTaf(raw0: String, now: ZonedDateTime = ZonedDateTime.now(ZoneId.of("Asia/Seoul"))): String? {
+        val raw = raw0.replace(Regex("\\s+"), " ").trim()
+        val m = Regex("(?:TAF\\s+)?(?:AMD\\s+|COR\\s+)?([A-Z]{4})\\s+(\\d{6})Z\\s+(\\d{4})/(\\d{4})\\s+(.*)").find(raw) ?: return null
+        val icao = m.groupValues[1]
+        val name = AIRPORTS.entries.firstOrNull { it.value == icao }?.key?.let { "$it($icao)" } ?: icao
+        val out = mutableListOf("**$name 공항 예보(TAF)** · ${ddhh(m.groupValues[3], now)}부터 ${ddhh(m.groupValues[4], now)}까지 (한국 시각)")
+        // FM / BECMG / TEMPO / PROB 로 나누기
+        val toks = m.groupValues[5].split(" ").filter { it.isNotBlank() && it != "=" }
+        val groups = mutableListOf<Pair<String, MutableList<String>>>("기본" to mutableListOf())
+        var i = 0
+        while (i < toks.size) {
+            val tk = toks[i].trimEnd('=')
+            when {
+                Regex("^FM\\d{6}$").matches(tk) -> groups.add("${ddhh(tk.substring(2, 6), now)}부터 이렇게 바뀜 (FM)" to mutableListOf())
+                tk == "BECMG" || tk == "TEMPO" || Regex("^PROB\\d{2}$").matches(tk) -> {
+                    var label = tk
+                    var j = i + 1
+                    if (tk.startsWith("PROB") && j < toks.size && toks[j] == "TEMPO") { label = "$tk TEMPO"; j++ }
+                    val per = toks.getOrNull(j)?.let { Regex("^(\\d{4})/(\\d{4})$").find(it) }
+                    if (per != null) j++
+                    val when_ = if (per != null) "${ddhh(per.groupValues[1], now)}~${ddhh(per.groupValues[2], now)}" else ""
+                    val word = when {
+                        label.startsWith("PROB") -> "${label.substring(4, 6)}% 확률로" + (if (label.endsWith("TEMPO")) " 잠깐" else "")
+                        label == "BECMG" -> "사이에 점점 이렇게 바뀜"
+                        else -> "사이에 잠깐씩 이럴 수 있음"
+                    }
+                    groups.add("$when_ $word ($label)".trim() to mutableListOf())
+                    i = j; continue
+                }
+                tk == "RMK" -> break
+                else -> groups.last().second.add(tk)
+            }
+            i++
+        }
+        for ((label, g) in groups) {
+            if (g.isEmpty()) continue
+            val (lines, _) = tokens(g, stopAtTrend = false)
+            out.add("\n**$label**")
+            out.addAll(lines.ifEmpty { listOf("- " + g.joinToString(" ")) })
+        }
+        out.add("\n원문: `${raw.take(400)}`")
+        return out.joinToString("\n")
+    }
+
     /** 네트워크를 쓸 수 있으니 백그라운드에서 */
     fun reply(t: String): String? {
+        if (isTaf(t)) {
+            Regex("(?:TAF\\s+)?[A-Z]{4}\\s+\\d{6}Z\\s+\\d{4}/\\d{4}.*", RegexOption.DOT_MATCHES_ALL).find(t)?.let { return decodeTaf(it.value) }
+            val icao = icaoIn(t.replace(Regex("(?i)\\btaf\\b"), "")) ?: return null
+            val raw = fetchTaf(icao) ?: return "$icao 공항 예보(TAF)를 받아 오지 못했어. 잠시 뒤에 다시 물어봐 줘."
+            return decodeTaf(raw)
+        }
         METAR_RE.find(t)?.let { return decode(it.value) }
         val icao = icaoIn(t) ?: return null
         val raw = fetch(icao) ?: return "$icao 항공 기상(METAR)을 받아 오지 못했어. 인터넷 연결을 확인하거나 잠시 뒤에 다시 물어봐 줘."
