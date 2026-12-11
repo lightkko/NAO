@@ -47,12 +47,43 @@ object PhoneTools {
 
     // ───────── 먼저 보는 것 (알림 예약보다 앞) ─────────
 
+    /** 마지막으로 한 폰 조작 (이어 말하기: '손전등 켜줘' 다음 '꺼줘') */
+    var lastKind: String? = null
+    var lastTime = 0L
+
+    /** '꺼줘', '다시 켜줘', '더 줄여', '다음 곡' 처럼 앞 조작에 이어지는 짧은 말 */
+    fun followUp(a: Activity, t: String): Act? {
+        val s = t.trim().trimEnd('.', '!', '~', '?')
+        if (s.length > 14 || System.currentTimeMillis() - lastTime > 10 * 60_000) return null
+        return when (lastKind) {
+            "손전등" -> if (has("^(다시\\s*|도로\\s*|이제\\s*|그거\\s*|불\\s*)?(켜|꺼|끄|켜\\s*줘|꺼\\s*줘|꺼\\s*봐|켜\\s*봐|끄자|켜자|끄기|켜기)", s))
+                matchEarly(a, "손전등 " + s) else null
+            "볼륨" -> if (has("^(더|조금 ?더|좀 ?더|한 ?번 ?더|다시)?\\s*(키워|올려|크게|줄여|낮춰|작게|높여)", s)) matchEarly(a, "소리 " + s) else null
+            "음악" -> if (has("^(다음|이전|전|다시|멈춰|일시 ?정지|정지|재생|틀어|계속)", s)) matchEarly(a, "노래 " + s) else null
+            else -> null
+        }
+    }
+
+    /** '아니 손전등'처럼 앞 말('꺼줘')과 합쳐야 뜻이 되는 경우 */
+    fun merge(a: Activity, prev: String, t: String): Act? {
+        val s = t.replace(Regex("^(아니|아니야|아니\\s*그게\\s*아니라|그거\\s*말고|말고)\\s*[,]?\\s*"), "").trim()
+        if (s.isEmpty() || s.length > 12 || prev.length > 14) return null
+        return matchEarly(a, "$s $prev") ?: matchEarly(a, "$prev $s")
+    }
+
     fun matchEarly(a: Activity, t: String): Act? {
+        val act = matchEarly0(a, t)
+        if (act != null) { lastKind = act.label; lastTime = System.currentTimeMillis() }
+        return act
+    }
+
+    private fun matchEarly0(a: Activity, t: String): Act? {
         // 손전등
-        if (has("손전등|플래시|후레시|랜턴", t) && has("켜|꺼|on|off", t)) {
-            val on = !has("꺼|off", t)
+        if (has("손전등|플래시|후레시|랜턴", t) && has("켜|꺼|끄|on|off", t)) {
+            val on = !has("꺼|끄|off", t)
             return Act("손전등", null) { torch(it, on) }
         }
+        device(a, t)?.let { return it }
         // 타이머
         if (has("타이머", t)) {
             val w = "(\\d+|한|두|세|네|다섯|여섯|일곱|여덟|아홉|열다섯|열|스무|삼십|사십|오십)"
@@ -116,6 +147,112 @@ object PhoneTools {
             return Act("캘린더", null) { readEvents(it, t) }
         }
         return null
+    }
+
+    // ───────── 기기 (0.4.0): 배터리, 저장 공간, 소리, 음악, 번호, 위치 ─────────
+
+    private fun device(a: Activity, t: String): Act? {
+        // 배터리
+        if (has("배터리|배터리|충전\\s*(얼마|몇|상태|됐)|밧데리", t) && !has("오래|아끼|절약|교체|수명|좋은|추천", t)) return Act("배터리", null) {
+            val bm = it.getSystemService(android.os.BatteryManager::class.java)
+            val pct = bm.getIntProperty(android.os.BatteryManager.BATTERY_PROPERTY_CAPACITY)
+            val charging = bm.isCharging
+            val left = if (android.os.Build.VERSION.SDK_INT >= 28 && charging) bm.computeChargeTimeRemaining() else -1L
+            buildString {
+                append("배터리 ${pct}%야")
+                if (charging) {
+                    append(", 충전 중이야")
+                    if (left > 0) append(" (다 차기까지 약 ${pretty((left / 1000).toInt()).ifEmpty { "1분" }})")
+                } else if (pct <= 20) append(". 충전기 꽂는 게 좋겠어")
+                append(".")
+            }
+        }
+        // 저장 공간
+        if (has("저장\\s*공간|용량|저장\\s*용량|남은\\s*공간|스토리지", t) && has("얼마|몇|남|확인|알려|어때", t)) return Act("저장 공간", null) {
+            val st = android.os.StatFs(android.os.Environment.getDataDirectory().path)
+            val free = st.availableBytes / 1e9; val total = st.totalBytes / 1e9
+            "저장 공간은 ${"%.0f".format(total)}GB 중에 ${"%.1f".format(free)}GB 남았어 (${"%.0f".format(free / total * 100)}% 비어 있음)."
+        }
+        // 소리 (볼륨, 진동, 무음)
+        if (has("볼륨|소리|음량", t) && has("키워|올려|크게|높여|줄여|낮춰|작게|최대|끝까지|꺼|0으로|음소거", t) && !has("노래 ?틀|알람", t)) {
+            val up = has("키워|올려|크게|높여|최대|끝까지", t)
+            return Act("볼륨", null) { volume(it, if (has("최대|끝까지", t)) 99 else if (has("음소거|0으로|꺼", t)) -99 else if (up) 2 else -2) }
+        }
+        if (has("진동\\s*(모드|으로|로)|매너\\s*모드", t) && !has("끄|꺼|풀어|해제", t)) return Act("볼륨", null) { ringer(it, android.media.AudioManager.RINGER_MODE_VIBRATE) }
+        if (has("(진동|매너|무음)\\s*(모드)?\\s*(꺼|끄|풀어|해제)|소리\\s*모드", t)) return Act("볼륨", null) { ringer(it, android.media.AudioManager.RINGER_MODE_NORMAL) }
+        if (has("무음\\s*(모드|으로|로|해)", t)) return Act("볼륨", null) { ringer(it, android.media.AudioManager.RINGER_MODE_SILENT) }
+        // 음악 조작 (지금 나오는 노래)
+        if (has("노래|음악|곡|재생", t) && has("다음|이전|전 ?곡|넘겨|멈춰|일시 ?정지|정지|다시 ?틀|계속 ?틀|재생해", t) && !has("추천|찾아|가사", t)) {
+            val key = when {
+                has("다음|넘겨", t) -> android.view.KeyEvent.KEYCODE_MEDIA_NEXT
+                has("이전|전 ?곡", t) -> android.view.KeyEvent.KEYCODE_MEDIA_PREVIOUS
+                has("멈춰|일시 ?정지|정지", t) -> android.view.KeyEvent.KEYCODE_MEDIA_PAUSE
+                else -> android.view.KeyEvent.KEYCODE_MEDIA_PLAY
+            }
+            return Act("음악", null) {
+                val am = it.getSystemService(android.media.AudioManager::class.java)
+                am.dispatchMediaKeyEvent(android.view.KeyEvent(android.view.KeyEvent.ACTION_DOWN, key))
+                am.dispatchMediaKeyEvent(android.view.KeyEvent(android.view.KeyEvent.ACTION_UP, key))
+                when (key) {
+                    android.view.KeyEvent.KEYCODE_MEDIA_NEXT -> "다음 곡으로 넘겼어."
+                    android.view.KeyEvent.KEYCODE_MEDIA_PREVIOUS -> "이전 곡으로 돌렸어."
+                    android.view.KeyEvent.KEYCODE_MEDIA_PAUSE -> "음악 멈췄어."
+                    else -> "음악 다시 틀었어."
+                }
+            }
+        }
+        // 연락처 번호
+        Regex("^(.+?)\\s*(?:의|이|가)?\\s*(?:전화\\s*)?번호\\s*(?:가|는|좀)?\\s*(?:뭐|알려|몇|찾아|어떻게)").find(t)?.let { m ->
+            val who = cleanName(m.groupValues[1])
+            if (who.isEmpty() || has("내|나의|우리 ?집|비상|긴급|고객|센터|주민|계좌|카드", who)) return@let
+            return Act("연락처", null) {
+                if (!granted(it, Manifest.permission.READ_CONTACTS)) { need(it, Manifest.permission.READ_CONTACTS); "연락처를 보려면 권한이 필요해. 허용하고 다시 말해 줘." }
+                else lookup(it, who)?.let { f -> "${f.first} 번호는 ${f.second}야. '${f.first}한테 전화해줘' 하면 걸어 줄게." } ?: "연락처에서 '$who'를 못 찾았어."
+            }
+        }
+        // 내 위치
+        if (has("(내|지금|현재)\\s*(위치|어디)|여기\\s*(어디|주소)|내가\\s*어디", t) && !has("날씨|가는 ?길|맛집|근처", t)) return Act("위치", null) { whereAmI(it) }
+        return null
+    }
+
+    private fun volume(a: Activity, step: Int): String {
+        val am = a.getSystemService(android.media.AudioManager::class.java)
+        val s = android.media.AudioManager.STREAM_MUSIC
+        val max = am.getStreamMaxVolume(s)
+        val now = am.getStreamVolume(s)
+        val target = when {
+            step >= 99 -> max
+            step <= -99 -> 0
+            else -> (now + step * maxOf(1, max / 15)).coerceIn(0, max)
+        }
+        am.setStreamVolume(s, target, android.media.AudioManager.FLAG_SHOW_UI)
+        return if (target == 0) "미디어 소리를 껐어." else "미디어 소리를 ${target * 100 / max}%로 맞췄어."
+    }
+
+    private fun ringer(a: Activity, mode: Int): String {
+        val am = a.getSystemService(android.media.AudioManager::class.java)
+        val nm = a.getSystemService(android.app.NotificationManager::class.java)
+        if (mode == android.media.AudioManager.RINGER_MODE_SILENT && !nm.isNotificationPolicyAccessGranted) {
+            try { a.startActivity(Intent(Settings.ACTION_NOTIFICATION_POLICY_ACCESS_SETTINGS)) } catch (_: Throwable) {}
+            return "무음 모드는 '방해 금지 권한'이 있어야 바꿀 수 있어. 열린 화면에서 나오를 허용하고 다시 말해 줘. (진동 모드는 바로 돼)"
+        }
+        return try {
+            am.ringerMode = mode
+            when (mode) { android.media.AudioManager.RINGER_MODE_VIBRATE -> "진동 모드로 바꿨어."; android.media.AudioManager.RINGER_MODE_SILENT -> "무음 모드로 바꿨어."; else -> "소리 모드로 돌렸어." }
+        } catch (_: Throwable) {
+            try { a.startActivity(Intent(Settings.ACTION_NOTIFICATION_POLICY_ACCESS_SETTINGS)) } catch (_: Throwable) {}
+            "소리 모드를 바꾸려면 '방해 금지 권한'이 필요해. 열린 화면에서 나오를 허용해 줘."
+        }
+    }
+
+    private fun whereAmI(a: Activity): String {
+        if (!granted(a, Manifest.permission.ACCESS_COARSE_LOCATION)) {
+            need(a, Manifest.permission.ACCESS_COARSE_LOCATION, Manifest.permission.ACCESS_FINE_LOCATION)
+            return "위치를 보려면 권한이 필요해. 허용하고 다시 말해 줘."
+        }
+        val p = Weather.here(a) ?: return "지금 위치를 아직 못 잡았어. 지도 앱을 한 번 열었다가 다시 물어봐 줘."
+        val addr = Weather.address(a, p.lat, p.lon)
+        return if (addr != null) "지금 대략 $addr 근처야." else "지금 대략 ${p.name} 근처야."
     }
 
     // ───────── 나중에 보는 것 (알림 예약 다음) ─────────

@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="widget_desc">나오에게 바로 말 걸기</string>
+    <string name="sc_voice">말로 하기</string>
+    <string name="sc_new">새 대화</string>
+    <string name="sc_todo">할 일</string>
+    <string name="sc_brief">오늘 브리핑</string>
+    <string name="tile_label">나오에게 말하기</string>
+    <string name="noti_listener">나오 알림 정리</string>
+</resources>

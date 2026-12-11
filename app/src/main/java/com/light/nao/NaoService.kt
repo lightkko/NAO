@@ -99,7 +99,7 @@ class NaoService : Service() {
         val material = StringBuilder()
         val ask: String
         if (kind == "brief") {
-            val city = prefs.getString("briefCity", "서울") ?: "서울"
+            val city = prefs.getString("briefCity", "") ?: ""
             val today = java.time.LocalDate.now()
             val ev = PhoneTools.events(this, today, today.plusDays(1))
             material.append("[오늘 일정]\n").append(if (ev.isEmpty()) "(없음)" else ev.joinToString("\n") { "- $it" }).append("\n\n")
@@ -108,9 +108,12 @@ class NaoService : Service() {
             material.append("[오늘 알림 예약]\n").append(if (rs.isEmpty()) "(없음)" else rs.joinToString("\n") {
                 "- " + Reminders.pretty(java.time.LocalDateTime.ofInstant(java.time.Instant.ofEpochMilli(it.at), java.time.ZoneId.systemDefault())) + " " + it.msg
             }).append("\n\n")
-            val w = try { WebSearch.search("$city 오늘 날씨", 4).take(2).also { WebSearch.readPages(it, 900) {} } } catch (_: Throwable) { emptyList() }
-            material.append("[$city 날씨 자료]\n").append(w.joinToString("\n") { it.text.ifBlank { it.snippet } }.ifBlank { "(못 찾음)" }).append("\n")
-            ask = "아침 브리핑을 해 줘. 날씨(기온, 비·눈), 오늘 일정, 오늘 알림 순서로 짧게. 일정이 없으면 없다고 해."
+            // 0.4.0: 날씨는 기상 수치로 (검색 글 대신)
+            val w = try { Weather.findPlace(this, city)?.let { Weather.fetch(it) } } catch (_: Throwable) { null }
+            material.append("[날씨 (정확한 수치)]\n").append(w?.let { Weather.brief(it) } ?: "(못 받음)").append("\n")
+            val todos = Todo.open(this)
+            material.append("[남은 할 일]\n").append(if (todos.isEmpty()) "(없음)" else todos.take(8).joinToString("\n") { "- " + it.text }).append("\n")
+            ask = "아침 브리핑을 해 줘. 날씨(기온, 비·눈, 미세먼지), 오늘 일정, 오늘 알림, 남은 할 일 순서로 짧게. 숫자는 자료 그대로. 없는 건 없다고 해."
         } else {
             if (Router.needsSearch(prompt) || Router.has(Router.TASK_VERBS, prompt)) {
                 val found = try { WebSearch.search(Router.searchQuery(prompt), 5).take(3).also { WebSearch.readPages(it, 1200) {} } } catch (_: Throwable) { emptyList() }

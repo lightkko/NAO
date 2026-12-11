@@ -116,7 +116,7 @@ object Files {
     fun table(md: String): List<List<String>> {
         val lines = md.lines().map { it.trim() }.filter { it.startsWith("|") && it.endsWith("|") }
         return lines.filterNot { it.matches(Regex("^\\|[\\s:|-]+\\|$")) }
-            .map { l -> l.trim('|').split("|").map { it.trim().replace("**", "") } }
+            .map { l -> l.removePrefix("|").removeSuffix("|").split("|").map { it.trim().replace("**", "").replace(Regex("<br\\s*/?>", RegexOption.IGNORE_CASE), "\n") } }
     }
 
     /** 마크다운 꾸밈을 걷어낸 글 */
@@ -232,23 +232,44 @@ object Files {
     /** 최소 구성 엑셀(.xlsx): 시트 하나, 숫자는 숫자로, 나머지는 글자로 */
     private fun xlsx(rows: List<List<String>>): ByteArray {
         fun col(i: Int): String { var n = i; var s = ""; do { s = ('A' + n % 26) + s; n = n / 26 - 1 } while (n >= 0); return s }
-        val sheet = StringBuilder("<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?><worksheet xmlns=\"http://schemas.openxmlformats.org/spreadsheetml/2006/main\"><sheetData>")
+        val cols = rows.maxOfOrNull { it.size } ?: 1
+        // 칸 너비: 한글은 2칸으로 세서 가장 긴 글에 맞춘다
+        fun w(s: String): Int = s.lines().maxOfOrNull { l -> l.fold(0) { acc, c -> acc + (if (c.code > 0x2E80) 2 else 1) } } ?: 0
+        val widths = (0 until cols).map { c -> (rows.maxOfOrNull { r -> w(r.getOrElse(c) { "" }) } ?: 8).coerceIn(8, 60) + 2 }
+        val sheet = StringBuilder("<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?><worksheet xmlns=\"http://schemas.openxmlformats.org/spreadsheetml/2006/main\">")
+        sheet.append("<sheetViews><sheetView workbookViewId=\"0\"><pane ySplit=\"1\" topLeftCell=\"A2\" activePane=\"bottomLeft\" state=\"frozen\"/></sheetView></sheetViews>")
+        sheet.append("<cols>")
+        widths.forEachIndexed { i, wd -> sheet.append("<col min=\"${i + 1}\" max=\"${i + 1}\" width=\"$wd\" customWidth=\"1\"/>") }
+        sheet.append("</cols><sheetData>")
         rows.forEachIndexed { r, row ->
             sheet.append("<row r=\"${r + 1}\">")
             row.forEachIndexed { c, v ->
                 val ref = col(c) + (r + 1)
+                val st = if (r == 0) " s=\"1\"" else " s=\"2\""
                 val num = v.replace(",", "").toDoubleOrNull()
-                if (num != null && r > 0) sheet.append("<c r=\"$ref\"><v>$num</v></c>")
-                else sheet.append("<c r=\"$ref\" t=\"inlineStr\"><is><t>${esc(v)}</t></is></c>")
+                if (num != null && r > 0) sheet.append("<c r=\"$ref\"$st><v>$num</v></c>")
+                else sheet.append("<c r=\"$ref\" t=\"inlineStr\"$st><is><t xml:space=\"preserve\">${esc(v)}</t></is></c>")
             }
             sheet.append("</row>")
         }
         sheet.append("</sheetData></worksheet>")
+        val styles = "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?><styleSheet xmlns=\"http://schemas.openxmlformats.org/spreadsheetml/2006/main\">" +
+            "<fonts count=\"2\"><font><sz val=\"11\"/><name val=\"맑은 고딕\"/></font><font><b/><sz val=\"11\"/><color rgb=\"FFFFFFFF\"/><name val=\"맑은 고딕\"/></font></fonts>" +
+            "<fills count=\"3\"><fill><patternFill patternType=\"none\"/></fill><fill><patternFill patternType=\"gray125\"/></fill>" +
+            "<fill><patternFill patternType=\"solid\"><fgColor rgb=\"FF1E90FF\"/><bgColor indexed=\"64\"/></patternFill></fill></fills>" +
+            "<borders count=\"2\"><border><left/><right/><top/><bottom/><diagonal/></border>" +
+            "<border><left style=\"thin\"><color rgb=\"FFD0D7DE\"/></left><right style=\"thin\"><color rgb=\"FFD0D7DE\"/></right><top style=\"thin\"><color rgb=\"FFD0D7DE\"/></top><bottom style=\"thin\"><color rgb=\"FFD0D7DE\"/></bottom><diagonal/></border></borders>" +
+            "<cellStyleXfs count=\"1\"><xf numFmtId=\"0\" fontId=\"0\" fillId=\"0\" borderId=\"0\"/></cellStyleXfs>" +
+            "<cellXfs count=\"3\"><xf numFmtId=\"0\" fontId=\"0\" fillId=\"0\" borderId=\"0\" xfId=\"0\"/>" +
+            "<xf numFmtId=\"0\" fontId=\"1\" fillId=\"2\" borderId=\"1\" xfId=\"0\" applyFont=\"1\" applyFill=\"1\" applyBorder=\"1\" applyAlignment=\"1\"><alignment horizontal=\"center\" vertical=\"center\" wrapText=\"1\"/></xf>" +
+            "<xf numFmtId=\"0\" fontId=\"0\" fillId=\"0\" borderId=\"1\" xfId=\"0\" applyBorder=\"1\" applyAlignment=\"1\"><alignment vertical=\"center\" wrapText=\"1\"/></xf></cellXfs>" +
+            "<cellStyles count=\"1\"><cellStyle name=\"Normal\" xfId=\"0\" builtinId=\"0\"/></cellStyles></styleSheet>"
         return zip(listOf(
-            "[Content_Types].xml" to "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?><Types xmlns=\"http://schemas.openxmlformats.org/package/2006/content-types\"><Default Extension=\"rels\" ContentType=\"application/vnd.openxmlformats-package.relationships+xml\"/><Default Extension=\"xml\" ContentType=\"application/xml\"/><Override PartName=\"/xl/workbook.xml\" ContentType=\"application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml\"/><Override PartName=\"/xl/worksheets/sheet1.xml\" ContentType=\"application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml\"/></Types>",
+            "[Content_Types].xml" to "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?><Types xmlns=\"http://schemas.openxmlformats.org/package/2006/content-types\"><Default Extension=\"rels\" ContentType=\"application/vnd.openxmlformats-package.relationships+xml\"/><Default Extension=\"xml\" ContentType=\"application/xml\"/><Override PartName=\"/xl/workbook.xml\" ContentType=\"application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml\"/><Override PartName=\"/xl/worksheets/sheet1.xml\" ContentType=\"application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml\"/><Override PartName=\"/xl/styles.xml\" ContentType=\"application/vnd.openxmlformats-officedocument.spreadsheetml.styles+xml\"/></Types>",
             "_rels/.rels" to "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?><Relationships xmlns=\"http://schemas.openxmlformats.org/package/2006/relationships\"><Relationship Id=\"rId1\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument\" Target=\"xl/workbook.xml\"/></Relationships>",
             "xl/workbook.xml" to "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?><workbook xmlns=\"http://schemas.openxmlformats.org/spreadsheetml/2006/main\" xmlns:r=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships\"><sheets><sheet name=\"나오\" sheetId=\"1\" r:id=\"rId1\"/></sheets></workbook>",
-            "xl/_rels/workbook.xml.rels" to "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?><Relationships xmlns=\"http://schemas.openxmlformats.org/package/2006/relationships\"><Relationship Id=\"rId1\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet\" Target=\"worksheets/sheet1.xml\"/></Relationships>",
+            "xl/_rels/workbook.xml.rels" to "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?><Relationships xmlns=\"http://schemas.openxmlformats.org/package/2006/relationships\"><Relationship Id=\"rId1\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet\" Target=\"worksheets/sheet1.xml\"/><Relationship Id=\"rId2\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles\" Target=\"styles.xml\"/></Relationships>",
+            "xl/styles.xml" to styles,
             "xl/worksheets/sheet1.xml" to sheet.toString(),
         ))
     }

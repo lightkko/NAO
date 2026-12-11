@@ -175,6 +175,19 @@ object Reminders {
 
     fun repeatWord(r: String) = when (r) { "daily" -> "매일 "; "weekdays" -> "평일마다 "; "weekly" -> "매주 "; else -> "" }
 
+    /** 반복이면 '매일 오전 8:00 (처음은 내일)', 아니면 '내일 오전 8:00' (0.4.0: '매일 내일' 같은 말 고침) */
+    fun whenText(t: LocalDateTime, repeat: String): String {
+        if (repeat.isEmpty()) return pretty(t)
+        val h = t.hour
+        val clock = (if (h < 12) "오전 " else "오후 ") + (if (h % 12 == 0) 12 else h % 12) + ":" + "%02d".format(t.minute)
+        val w = when (repeat) {
+            "weekly" -> "매주 " + t.dayOfWeek.getDisplayName(TextStyle.FULL, Locale.KOREAN) + " "
+            else -> repeatWord(repeat)
+        }
+        val first = pretty(t).substringBefore(" 오").substringBefore(" 오후")
+        return "$w$clock (처음은 $first)"
+    }
+
     /** "12월 12일 (토) 오전 8:00" */
     fun pretty(t: LocalDateTime): String {
         val now = LocalDate.now()

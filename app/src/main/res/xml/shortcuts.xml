@@ -1,0 +1,20 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- 앱 아이콘을 길게 누르면 나오는 바로가기 -->
+<shortcuts xmlns:android="http://schemas.android.com/apk/res/android">
+    <shortcut android:shortcutId="voice" android:enabled="true" android:icon="@drawable/sc_voice"
+        android:shortcutShortLabel="@string/sc_voice" android:shortcutLongLabel="@string/sc_voice">
+        <intent android:action="com.light.nao.VOICE" android:targetPackage="com.light.nao" android:targetClass="com.light.nao.MainActivity" />
+    </shortcut>
+    <shortcut android:shortcutId="new" android:enabled="true" android:icon="@drawable/sc_new"
+        android:shortcutShortLabel="@string/sc_new" android:shortcutLongLabel="@string/sc_new">
+        <intent android:action="com.light.nao.NEW" android:targetPackage="com.light.nao" android:targetClass="com.light.nao.MainActivity" />
+    </shortcut>
+    <shortcut android:shortcutId="todo" android:enabled="true" android:icon="@drawable/sc_todo"
+        android:shortcutShortLabel="@string/sc_todo" android:shortcutLongLabel="@string/sc_todo">
+        <intent android:action="com.light.nao.TODO" android:targetPackage="com.light.nao" android:targetClass="com.light.nao.MainActivity" />
+    </shortcut>
+    <shortcut android:shortcutId="brief" android:enabled="true" android:icon="@drawable/sc_brief"
+        android:shortcutShortLabel="@string/sc_brief" android:shortcutLongLabel="@string/sc_brief">
+        <intent android:action="com.light.nao.BRIEF" android:targetPackage="com.light.nao" android:targetClass="com.light.nao.MainActivity" />
+    </shortcut>
+</shortcuts>
