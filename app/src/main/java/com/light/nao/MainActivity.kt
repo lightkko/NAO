@@ -1479,7 +1479,10 @@ class MainActivity : Activity() {
         // 도움말 (0.4.7): 할 수 있는 말 모음
         if (plain && Kit.isHelp(t)) { localReply(room, t, Kit.HELP, listOf("질문 받음", "도움말 → 앱이 바로 보여 줌")); return }
         // 오늘 하루 정리 (0.4.7): 가계부·근무·집중·습관·수업·할 일
-        if (plain && Life.isDaySummary(t)) {
+        if (plain && Life.isWeekSummary(t) && !Router.has(Router.REPEAT, t) && !Router.has(Router.CLOCK_OR_REL, t)) {
+            localReply(room, t, try { Life.weekSummary(this) } catch (_: Throwable) { "정리하다가 문제가 생겼어." }, listOf("질문 받음", "이번 주 정리 → 앱 기록으로 바로 만듦")); return
+        }
+        if (plain && Life.isDaySummary(t) && !Router.has(Router.REPEAT, t) && !Router.has(Router.CLOCK_OR_REL, t)) {
             val life = try { Life.daySummary(this) } catch (_: Throwable) { "" }
             val open = Todo.open(this)
             val today = java.time.LocalDate.now()
@@ -2947,7 +2950,11 @@ if(btn){btn.click();return 'click';}return 'none';})()""", null)
                 proc.add("지금 ${Weather.tempShort(r.temp)}, ${Weather.sky(r.code)}, 습도 ${r.humidity}%")
                 val off = Weather.dayOffset(t)
                 weatherCard(box, r)
-                if (Weather.simple(t)) {
+                if (Weather.isOutfit(t)) {
+                    endAnswer(box, Weather.outfit(r, if (off < 0) 0 else off))
+                    quickReplies(box, listOf("우산 챙겨야 돼?", "내일 뭐 입지?"))
+                }
+                else if (Weather.simple(t)) {
                     val dustOnly = Router.has("미세먼지|초미세|공기", t) && !Router.has("날씨|기온|비|눈|우산|덥|춥|몇 ?도", t)
                     endAnswer(box, if (dustOnly) Weather.dustSentence(r) else Weather.sentence(r, off))
                     quickReplies(box, if (off == 0) listOf("내일 날씨는?", "이번 주 날씨", "우산 챙겨야 돼?") else listOf("오늘 날씨는?", "이번 주 날씨"))

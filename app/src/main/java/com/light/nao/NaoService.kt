@@ -96,6 +96,8 @@ class NaoService : Service() {
 
     private fun runTask(kind: String, prompt: String, msg: String, attempt: Int) {
         if (kind == "rain") { rainCheck(prompt); return }
+        // 0.4.7: 앱 기록만으로 답할 수 있는 예약(하루·이번 주 정리, 디데이, 공휴일 등)은 두뇌 없이 바로
+        if (kind == "task") localAnswer(prompt)?.let { done(kind, msg, prompt, it); return }
         val prefs = getSharedPreferences("nao", MODE_PRIVATE)
         val store = try { Store(this) } catch (_: Throwable) { null }
         val sys = NaoBrain.buildPrompt(store?.memoryText() ?: "", store?.skills ?: emptyList(), prefs.getString("style", "") ?: "")
@@ -114,6 +116,17 @@ class NaoService : Service() {
             }
         } else go()
     }
+
+    private fun localAnswer(p: String): String? = try {
+        when {
+            Life.isWeekSummary(p) -> Life.weekSummary(this)
+            Life.isDaySummary(p) -> "오늘 하루 정리야.\n" + Life.daySummary(this).ifEmpty { "오늘은 기록한 게 없어." }
+            Router.has("디데이|기념일", p) -> Life.ddayHandle(this, "디데이 보여줘")
+            Router.has("가계부|얼마\\s*썼|지출", p) -> Life.summary(this, p, java.time.LocalDate.now(), table = false)
+            Router.has("수업|시간표|공강", p) -> Life.timetableHandle(this, p.replace(Regex("매일|매주|평일|아침|저녁|\\d+\\s*시(\\s*\\d+\\s*분)?에?|알려\\s*줘?"), " ").trim().ifEmpty { "오늘 수업 뭐야" })
+            else -> Kit.reply(p.replace(Regex("^(매일|매주\\s*[월화수목금토일]요일|평일)\\s*(아침|저녁|밤)?\\s*(\\d+\\s*시(\\s*\\d+\\s*분)?에?)?\\s*"), ""))?.first
+        }
+    } catch (_: Throwable) { null }
 
     /** (일하는 스레드에서) 자료를 모으고 나오에게 묻는다 */
     private fun work(kind: String, prompt: String, msg: String, sys: String) {

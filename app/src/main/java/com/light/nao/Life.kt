@@ -115,6 +115,23 @@ object Life {
                 save(ctx, "ledger", ledger(ctx).filter { x -> x.getLong("id") != it.getLong("id") })
                 return "가계부에서 ${k}번(${it.getString("memo")} ${w(it.getLong("amt"))})을 지웠어."
             }
+            Regex("(?:가계부\\s*)?(\\d+)\\s*번\\s*(?:을|를)?\\s*(.+?)\\s*(?:으로|로)\\s*(?:바꿔|고쳐|수정|변경)").find(t)?.let { m ->
+                if (!isLedger) return@let
+                val list = monthItems(ctx, today)
+                val k = m.groupValues[1].toInt()
+                val it = list.getOrNull(k - 1) ?: return "가계부 ${k}번은 없어."
+                val to = m.groupValues[2].trim()
+                val all = ledger(ctx)
+                val target = all.firstOrNull { x -> x.getLong("id") == it.getLong("id") } ?: return null
+                val amt = Kit.won(to)
+                when {
+                    amt != null && has("원|만|천|\\d", to) -> target.put("amt", amt)
+                    CATS.containsKey(to) || to in setOf("기타", "수입") -> target.put("cat", to)
+                    else -> target.put("memo", to.take(30))
+                }
+                save(ctx, "ledger", all)
+                return "가계부 ${k}번을 고쳤어: ${target.getString("memo")} ${w(target.getLong("amt"))} (${target.getString("cat")})"
+            }
             if (has("^(방금|아까|마지막)\\s*(거|것|꺼)?\\s*(지워|취소|삭제|빼|잘못)", t) || (isLedger && has("방금|마지막", t) && has("지워|취소|삭제|빼", t))) {
                 val all = ledger(ctx)
                 val last = all.maxByOrNull { it.getLong("id") } ?: return "지울 가계부 기록이 없어."
@@ -447,7 +464,7 @@ object Life {
 
     fun timetableHandle(ctx: Context, t0: String, now: LocalDateTime = LocalDateTime.now()): String? {
         val t = norm(t0)
-        val tt = has("시간표|수업|강의|교시", t)
+        val tt = has("시간표|수업|강의|교시|공강", t)
         if (!tt) return null
         val list = classes(ctx).toMutableList()
         // 추가: '시간표 추가: 월 9시 정역학', '월수 1시부터 2시 반 3D설계 시간표에 넣어줘'
@@ -498,6 +515,16 @@ object Life {
         }
         if (has("알림", t)) return null   // 수업 알림은 앱 화면에서 처리
         if (list.isEmpty()) return if (has("뭐|보여|알려|있어|언제|몇|다음", t)) "아직 시간표가 없어. '시간표 추가: 월수 9시부터 10시 반 정역학 공학관 301'처럼 말해 줘." else null
+        // 공강
+        if (has("공강|빈\\s*시간|쉬는\\s*시간", t)) {
+            val day = if (has("내일", t)) now.toLocalDate().plusDays(1) else now.toLocalDate()
+            val cs = list.filter { it.getLong("day") == day.dayOfWeek.value.toLong() }.sortedBy { it.getLong("start") }
+            val label = if (day == now.toLocalDate()) "오늘" else "내일"
+            if (cs.isEmpty()) return "${label}은 수업이 없어서 하루 종일 공강이야! 🎉"
+            val gaps = cs.zipWithNext().mapNotNull { (x, y) -> val g = y.getLong("start") - x.getLong("end"); if (g >= 30) "${clockMin(x.getLong("end"))}~${clockMin(y.getLong("start"))} (${hm(g)})" else null }
+            return if (gaps.isEmpty()) "${label}은 수업 사이에 30분 넘는 공강이 없어. 첫 수업 ${clockMin(cs.first().getLong("start"))}, 마지막 수업 ${clockMin(cs.last().getLong("end"))}에 끝나."
+            else "$label 공강은 ${gaps.joinToString(", ")}이야. 마지막 수업은 ${clockMin(cs.last().getLong("end"))}에 끝나."
+        }
         // 다음 수업
         if (has("다음\\s*(수업|강의)|이번\\s*수업|지금\\s*수업|곧\\s*수업", t)) {
             val nowMin = now.hour * 60L + now.minute
@@ -701,6 +728,30 @@ object Life {
         val hb = HABITS.entries.mapNotNull { (h, u) -> getNum(ctx, "habit_${h}_$d").takeIf { it > 0 }?.let { "$h $it$u" } }
         if (hb.isNotEmpty()) sb.append("- 습관: ${hb.joinToString(", ")}\n")
         val cls = todayClasses(ctx, d); if (cls.isNotEmpty()) sb.append("- 수업: ${cls.joinToString(", ")}\n")
+        return sb.toString().trimEnd()
+    }
+
+    fun isWeekSummary(t: String) = has("이번\\s*주|일주일|한\\s*주|주간", t) && has("정리|요약|결산|리포트|어땠|돌아보|기록\\s*보여", t) && !has("날씨|일정|할\\s*일", t)
+
+    fun weekSummary(ctx: Context, today: LocalDate = LocalDate.now()): String {
+        val a = today.with(TemporalAdjusters.previousOrSame(DayOfWeek.MONDAY))
+        val sb = StringBuilder("이번 주(${md(a)}~${md(today)}) 정리야.\n")
+        val led = ledger(ctx).filter { val d = ldt(it.getLong("at")).toLocalDate(); !d.isBefore(a) && !d.isAfter(today) }
+        val out = led.filter { !it.optBoolean("inc") }
+        if (out.isNotEmpty()) {
+            val top = out.groupBy { it.getString("cat") }.mapValues { e -> e.value.sumOf { it.getLong("amt") } }.entries.sortedByDescending { it.value }.take(3)
+            sb.append("- 지출: **${w(out.sumOf { it.getLong("amt") })}** (${out.size}건) · 많이 쓴 곳: ${top.joinToString(", ") { "${it.key} ${w(it.value)}" }}\n")
+        }
+        val sh = shifts(ctx).filter { it.optLong("end") > 0 }.filter { val d = ldt(it.getLong("start")).toLocalDate(); !d.isBefore(a) && !d.isAfter(today) }
+        if (sh.isNotEmpty()) { val min = sh.sumOf { shiftMin(it) }; val wg = wage(ctx); sb.append("- 근무: ${sh.size}일, ${hm(min)}" + (if (wg > 0) " (약 ${w(Math.round(wg * min / 60.0))})" else "") + "\n") }
+        var d = a; var st = 0L
+        while (!d.isAfter(today)) { st += studyToday(ctx, d); d = d.plusDays(1) }
+        if (st > 0) sb.append("- 집중(공부): ${hm(st)}\n")
+        val hb = HABITS.entries.mapNotNull { (h, u) -> var n = 0L; var x = a; while (!x.isAfter(today)) { n += getNum(ctx, "habit_${h}_$x"); x = x.plusDays(1) }; if (n > 0) "$h $n$u" else null }
+        if (hb.isNotEmpty()) sb.append("- 습관: ${hb.joinToString(", ")}\n")
+        val soon = soonDdays(ctx, today).take(3)
+        if (soon.isNotEmpty()) sb.append("- 다가오는 디데이: ${soon.joinToString(" / ")}\n")
+        if (sb.lines().size <= 2) sb.append("이번 주는 아직 기록한 게 없어. '점심 8000원 썼어', '출근', '집중 모드'처럼 말하면 쌓여.")
         return sb.toString().trimEnd()
     }
 

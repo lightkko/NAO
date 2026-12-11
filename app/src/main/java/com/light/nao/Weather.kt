@@ -71,6 +71,9 @@ object Weather {
         if (Router.has("코드|파이썬|만들어|짜 ?줘|번역|역사|원리|왜 생기|뜻|소설|시 ?써|노래", t)) return false
         if (Router.has("날씨|기온|몇 ?도야|미세먼지|일기 ?예보|강수 ?확률|체감 ?온도|습도", t)) return true
         if (Router.has("우산", t) && Router.has("챙|필요|가져|써야|들고|있어야", t)) return true
+        // 0.4.7: 옷차림 ('오늘 뭐 입지', '내일 패딩 입어야 돼?')
+        if (Router.has("(뭐|무슨\\s*옷|옷|뭘)\\s*(을\\s*|를\\s*)?(입|입을까|입지|입어)|옷차림|겉옷|외투\\s*(입|필요|챙)|패딩\\s*(입|필요|각)|반팔\\s*(입|돼)|코트\\s*(입|필요)", t) &&
+            !Router.has("쇼핑|사\\s*줘|추천\\s*브랜드|가격|사이즈", t)) return true
         return Router.has("우산|비 ?(와|와\\?|올|온대|오나|소식)|눈 ?(와|올|오나|소식)|추워|추울|더워|더울|쌀쌀", t) &&
             Router.has("오늘|내일|모레|이번 ?주|주말|지금|밖|오후|아침|저녁|밤|낮", t)
     }
@@ -281,6 +284,32 @@ object Weather {
     }
 
     /** 단순히 날씨를 묻는 말이면 앱이 바로 답한다. 우산·옷·외출처럼 판단이 필요하면 두뇌에게 */
+    fun isOutfit(t: String) = Router.has("입|옷|외투|패딩|겉옷|코트|반팔", t) && !Router.has("우산", t)
+
+    /** 기온별 옷차림 (최저·최고의 가운데 값 기준) */
+    fun outfit(r: Report, off0: Int): String {
+        val off = off0.coerceIn(0, maxOf(0, r.days.size - 1))
+        val dy = r.days.getOrNull(off) ?: return sentence(r, off)
+        val a = (dy.max + dy.min) / 2
+        val wear = when {
+            a >= 28 -> "민소매나 반팔, 반바지"
+            a >= 23 -> "반팔이나 얇은 셔츠, 면바지"
+            a >= 20 -> "얇은 가디건이나 긴팔 티"
+            a >= 17 -> "얇은 니트나 맨투맨, 가디건"
+            a >= 12 -> "자켓이나 가디건, 야상"
+            a >= 9 -> "트렌치코트나 야상, 니트"
+            a >= 5 -> "코트나 가죽 자켓, 히트텍"
+            else -> "패딩이나 두꺼운 코트, 목도리"
+        }
+        val day = when (off) { 0 -> "오늘"; 1 -> "내일"; 2 -> "모레"; else -> "${dy.date.monthValue}월 ${dy.date.dayOfMonth}일" }
+        return buildString {
+            append("$day ${r.place.name}${if (r.place.name.lastOrNull()?.let { it in '가'..'힣' && (it - '가') % 28 != 0 } == true) "은" else "는"} 최저 ${tempShort(dy.min)} / 최고 ${tempShort(dy.max)}라서 **$wear** 정도가 좋아.")
+            if (dy.max - dy.min >= 10) append(" 일교차가 ${d(dy.max - dy.min)}도나 돼서 겉옷은 꼭 챙겨.")
+            if (dy.rain >= 50) append(" 비 올 확률 ${dy.rain}%라 우산도 챙겨.")
+            if (off == 0 && r.feels < r.temp - 3) append(" 바람 때문에 지금은 ${tempShort(r.feels)}처럼 느껴져.")
+        }
+    }
+
     fun simple(t: String) = !Router.has("우산|입을|옷|외투|패딩|나가도|운동|세차|빨래|산책|캠핑|등산|여행|괜찮|해도 ?돼|할까|어떨까|추천", t)
 
     fun hourShort(h: Hour): String = "${h.time.hour}시"
