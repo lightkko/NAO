@@ -1666,7 +1666,9 @@ class MainActivity : Activity() {
             // 디데이 알림 (0.4.7): '일본 여행 디데이 전날 알려줘' → 그날(또는 전날) 아침 9시 알림
             if (Router.has("디데이|기념일|생일", t) && Router.has("전날|하루\\s*전|당일|그날|날\\s*아침|일주일\\s*전|\\d+\\s*일\\s*전", t) && Router.has("알려|알림", t)) {
                 val list = Life.ddays(this)
+                val today0 = java.time.LocalDate.now()
                 val hit = list.firstOrNull { o -> t.contains(o.getString("name")) } ?: list.firstOrNull { o -> o.getString("name").split(" ").any { w -> w.length >= 2 && t.contains(w) } }
+                    ?: list.filter { o -> Life.nextDate(o, today0)?.let { !it.isBefore(today0) } ?: false }.minByOrNull { o -> Life.nextDate(o, today0)!!.toEpochDay() }
                 if (hit != null) {
                     val day = Life.nextDate(hit, java.time.LocalDate.now())
                     val before = when { Router.has("일주일\\s*전", t) -> 7L; Router.has("전날|하루\\s*전", t) -> 1L; else -> Regex("(\\d+)\\s*일\\s*전").find(t)?.groupValues?.get(1)?.toLongOrNull() ?: 0L }
@@ -1857,6 +1859,22 @@ class MainActivity : Activity() {
         // 만들기
         val mk = Regex("^루틴\\s*(?:만들어\\s*줘?|만들기|추가해?\\s*줘?|저장해?\\s*줘?|등록해?\\s*줘?)?\\s*[:：]?\\s*['\"“‘]?([^=:：→'\"“”‘’]{1,15}?)['\"”’]?\\s*(?:=|→|->|[:：])\\s*(.+)$", RegexOption.DOT_MATCHES_ALL).find(t.trim())
             ?: Regex("^['\"“‘]?([^=:：→'\"“”‘’]{1,15}?)['\"”’]?\\s*루틴\\s*(?:만들어\\s*줘?|추가해?\\s*줘?|저장해?\\s*줘?)?\\s*(?:=|→|->|[:：])\\s*(.+)$", RegexOption.DOT_MATCHES_ALL).find(t.trim())
+        // 자연어: '루틴 만들어줘 내가 잔다고 하면 방해금지 모드랑 밝기 10퍼로'
+        val nat = if (mk == null && Router.has("루틴", t)) Regex("(?:루틴\\s*(?:만들어\\s*줘?|만들기|추가해?\\s*줘?)?\\s*[:：,]?\\s*)?(?:내가|나\\s*)?\\s*['\"“‘]?([가-힣A-Za-z0-9 ]{1,12}?)['\"”’]?\\s*(?:이?라고|다고|라구|라고만)?\\s*(?:하면|말하면|그러면)\\s*(.+)$").find(t.trim()) else null
+        if (nat != null) {
+            var name = nat.groupValues[1].trim().replace(Regex("^(루틴\\s*(만들어\\s*줘?|만들기)?|내가|나)\\s*"), "").trim()
+            name = name.replace(Regex("^(잔다|잔|잘게|자러\\s*간다|잘래|잘께)$"), "잘게").ifEmpty { "잘게" }
+            val steps = nat.groupValues[2].replace(Regex("(하는|되는|줄이는|켜는|바꾸는)?\\s*(걸로|걸루|거로|것으로|식으로)\\s*(해\\s*줘|만들어\\s*줘?)?\\s*[.!~]*$|(해\\s*줘|만들어\\s*줘)[.!~]*$"), "")
+                .split(Regex("\\s*(?:,|，|랑|이랑|하고|그리고|그\\s*다음에?|다음에|;|(?<=[주하켜꺼])고\\s)\\s*")).map { it.trim() }.filter { it.isNotEmpty() }
+                .map { s -> if (Router.has("켜|꺼|끄|줄여|올려|낮춰|키워|해|알람|타이머|로$|으로$|%|퍼$|뭐|알려", s)) s else "$s 켜줘" }.take(10)
+            if (steps.isNotEmpty()) {
+                val all = (names.filter { routineKey(it) != routineKey(name) } + name).joinToString("\n")
+                routinePrefs.edit().putString("names", all).putString("r_$name", steps.joinToString("\n")).apply()
+                localReply(room, t, "루틴 **$name** 만들었어. '$name'(또는 '잔다', '자러 간다')라고 하면 이 순서대로 할게.\n" +
+                    steps.mapIndexed { i, s -> "${i + 1}. $s" }.joinToString("\n") + "\n\n고치려면 다시 만들면 되고, 지우려면 '$name 루틴 지워'.", listOf("질문 받음", "루틴 저장 (${steps.size}단계)"))
+                return true
+            }
+        }
         if (mk != null) {
             val name = mk.groupValues[1].trim()
             val steps = mk.groupValues[2].split(Regex("\\s*(?:,|，|\\n|;|→|->|그리고|그\\s*다음에?|다음에)\\s*")).map { it.trim().trim('.') }
@@ -1882,7 +1900,8 @@ class MainActivity : Activity() {
             }
         }
         // 실행: 이름만 말하거나 'X 루틴 실행'
-        val hit = names.firstOrNull { routineKey(it) == routineKey(t) }
+        val tk = routineKey(t.replace(Regex("^(나|이제|그럼)\\s*"), "")).replace(Regex("^(잔다|자러간다|잘래|자야겠다|잘께)$"), "잘게")
+        val hit = names.firstOrNull { routineKey(it) == routineKey(t) || routineKey(it) == tk }
             ?: names.firstOrNull { n -> Router.has("루틴", t) && t.contains(n) && Router.has("실행|시작|해\\s*줘|돌려|켜", t) }
             ?: return false
         val steps = routineSteps(hit)

@@ -326,6 +326,8 @@ object Life {
             setNum(ctx, "wage", v)
             return "시급을 **${w(v)}**으로 정했어. 이제 근무 기록을 볼 때 급여도 같이 계산해 줄게."
         }
+        // '20시간 일하고 23만원 받았어 시급 얼마야'는 계산 도구로
+        if (has("시급|시간당", t) && has("얼마|몇|계산", t) && Regex("\\d+\\s*시간").containsMatchIn(t) && Regex("\\d\\s*(만|천)?\\s*원").containsMatchIn(t)) return null
         val list = shifts(ctx)
         val open = list.firstOrNull { it.optLong("end") == 0L }
         val question = has("몇|얼마|언제|\\?|하기\\s*싫|길|날씨|옷|준비|늦|지각|버스|지하철|막차", t)
@@ -405,7 +407,7 @@ object Life {
             return "방금 출근 기록을 지웠어."
         }
         // '시급 얼마야' → 적어 둔 시급 (없으면 두뇌에게)
-        if (has("시급", t) && !has("근무|알바비|급여|월급|일했|일한|주휴|이번|지난|오늘|어제|기록|최저", t)) {
+        if (has("시급", t) && !has("근무|알바비|급여|월급|일했|일한|주휴|이번|지난|오늘|어제|기록|최저", t) && !Regex("\\d+\\s*시간").containsMatchIn(t)) {
             val wg = wage(ctx)
             return if (wg > 0) "지금 적어 둔 시급은 **${w(wg)}**이야. 바꾸려면 '시급 10320원'처럼 말해 줘." else null
         }
@@ -502,7 +504,7 @@ object Life {
         val list = classes(ctx).toMutableList()
         // 추가: '시간표 추가: 월 9시 정역학', '월수 1시부터 2시 반 3D설계 시간표에 넣어줘'
         if (has("추가|넣어|등록|저장|적어", t) && (has("시간표", t) || has("\\d\\s*시|\\d:\\d{2}", t)) && !has("할\\s*일|메모|알림|예약|일정", t)) {
-            val body = t.replace(Regex("할\\s*일"), " ").replace(Regex("시간표\\s*(에|에다|에다가)?|수업\\s*(으로)?|강의|추가해?\\s*줘?|넣어\\s*줘?|등록해?\\s*줘?|저장해?\\s*줘?|적어\\s*줘?|[:：](?!\\s*\\d{2})"), " ").trim()
+            val body = t.replace(Regex("할\\s*일"), " ").replace(Regex("(\\d{1,2})\\s*[~\\-]\\s*(\\d{1,2})\\s*시"), "$1시~$2시").replace(Regex("(?<![가-힣])(나|좀|좀요|요|제발|부탁해|부탁)(?![가-힣])|[!?]"), " ").replace(Regex("시간표\\s*(에|에다|에다가)?|수업\\s*(으로)?|추가해?\\s*줘?|넣어\\s*줘?|등록해?\\s*줘?|저장해?\\s*줘?|적어\\s*줘?|[:：](?!\\s*\\d{2})"), " ").trim()
             val dm = Regex("(?<![가-힣])([월화수목금토일]{1,7})(?:요일)?(?:에|엔|마다)?(?![가-힣])(?:\\s*(?:이랑|랑|하고|,|·|/)\\s*([월화수목금토일]{1,7})(?:요일)?(?:에|엔|마다)?(?![가-힣]))*").find(body) ?: return "무슨 요일 수업인지 같이 말해 줘. 예: '시간표 추가: 월수 9시부터 10시 반 정역학'"
             val days = (dm.value.replace(Regex("요일|이랑|랑|하고|마다|에|엔|[,·/\\s]"), "")).toSet().map { DAYS.indexOf(it) + 1L }.filter { it > 0 }.sorted()
             val rest = body.removeRange(dm.range)
@@ -699,7 +701,7 @@ object Life {
             return status(getNum(ctx, key)) + "."
         }
         // 세기: '물 한 잔 마셨어', '물 2잔', '팔굽혀펴기 20개 했어', '운동했어'
-        val verb = has("마셨|먹었|했어|했다|함|완료|끝|다녀왔|올라갔|\\+", t)
+        val verb = has("마셨|마심|마셔따|마셨다|먹었|먹음|했어|했다|했음|함|완료|끝|다녀왔|올라갔|\\+", t)
         if (!verb) return null
         if (has("마시고\\s*싶|먹고\\s*싶|할까|해야|하자|추천|방법|좋아|효과|\\?", t)) return null
         if (has("원|만원|천원", t)) return null   // 가계부 말
@@ -715,6 +717,7 @@ object Life {
 
     fun focusStart(ctx: Context, minutes: Int) { setNum(ctx, "focusStart", System.currentTimeMillis()); setNum(ctx, "focusPlan", minutes.toLong()) }
     fun focusRunning(ctx: Context) = getNum(ctx, "focusStart") > 0
+    fun focusPlan(ctx: Context) = getNum(ctx, "focusPlan")
 
     /** 집중 끝: 한 시간(분)을 기록하고 돌려줌. 시작 기록이 없으면 -1 */
     fun focusEnd(ctx: Context, now: LocalDateTime = LocalDateTime.now()): Long {

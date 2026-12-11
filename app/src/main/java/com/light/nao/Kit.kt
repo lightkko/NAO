@@ -713,7 +713,7 @@ object Kit {
     fun nowReply(t0: String, now: LocalDateTime = LocalDateTime.now()): String? {
         val t = norm(t0)
         if (has("뉴욕|런던|도쿄|파리|미국|일본|중국|영국|시차|현지", t)) return null
-        if (Regex("^(지금|현재|혹시)?\\s*(몇\\s*시|몇시|시간)\\s*(야|이야|지|돼|됐어|알려\\s*줘?|인지\\s*알려\\s*줘?|예요|에요|임)?$").matches(t))
+        if (Regex("^(지금|현재|혹시|짐|지굼|지금은|아니\\s*지금)?\\s*(몇\\s*시|몇시|시간)\\s*(야|이야|지|돼|됐어|냐|냐고|냐구|니|임|예요|에요|인데|알려\\s*줘?|인지\\s*알려\\s*줘?)?$").matches(t.replace(Regex("^(아\\s*|야\\s*|나오야\\s*)"), "")))
             return "지금은 **${clock(now.toLocalTime())}**이야. (${now.monthValue}월 ${now.dayOfMonth}일 ${wd(now.toLocalDate())})"
         if (Regex("^(오늘|지금)\\s*(은|이)?\\s*(며칠|몇\\s*일|날짜|무슨\\s*요일|몇\\s*월\\s*며칠|무슨\\s*날)\\s*(이야|야|이지|지|인지|알려\\s*줘?|예요|에요)?$").matches(t) ||
             Regex("^(오늘\\s*)?(날짜|요일)\\s*(알려\\s*줘?|뭐야|좀)$").matches(t)) {
@@ -787,10 +787,27 @@ object Kit {
             "(해면 15°C·1013.25hPa에서 시작해 11km까지 1km마다 6.5°C 내려가는 국제 표준 대기(ISA) 기준)"
     }
 
+    /** '20시간 일하고 23만원 받았어 시급 얼마야' */
+    fun wageReply(t0: String): String? {
+        val t = norm(t0)
+        if (!has("시급|시간당|한\\s*시간에", t) || !has("얼마|몇|계산", t)) return null
+        val h = Regex("(\\d+(?:\\.\\d+)?)\\s*시간(\\s*반)?").find(t) ?: return null
+        val hours = h.groupValues[1].toDouble() + if (h.groupValues[2].isNotEmpty()) 0.5 else 0.0
+        val am = Regex(AMT).findAll(t.removeRange(h.range)).map { it.value.trim() }.firstOrNull { has("원|만|천", it) && (won(it) ?: 0) >= 1000 }?.let { won(it) } ?: return null
+        if (hours <= 0) return null
+        val w = am / hours
+        val min = 10320.0
+        return "${n(am)}원 ÷ ${n(hours)}시간 = 시급 **${n(Math.round(w).toDouble())}원**이야.\n" +
+            (if (w >= min) "2026년 최저시급 10,320원보다 ${n(Math.round(w - min).toDouble())}원 높아." else "2026년 최저시급 10,320원보다 ${n(Math.round(min - w).toDouble())}원 낮아. 주휴수당이나 세금이 빠졌는지 확인해 봐.") +
+            "\n저장하려면 '시급 ${Math.round(w)}원'이라고 말해 줘."
+    }
+
     /** 배터리: mAh·V → Wh, 비행기 반입 기준, 드론 비행 시간 */
     fun batteryReply(t0: String): String? {
         val t = norm(t0)
-        val mah = Regex("(\\d[\\d,]*)\\s*(mah|미리암페어|밀리암페어)", RegexOption.IGNORE_CASE).find(t)?.groupValues?.get(1)?.replace(",", "")?.toDoubleOrNull()
+        val mah = Regex("(\\d[\\d,.]*\\s*만?)\\s*(mah|미리암페어|밀리암페어)", RegexOption.IGNORE_CASE).find(t)?.groupValues?.get(1)?.let { won(it.replace(" ", ""))?.toDouble() }
+        if (mah == null && has("보조\\s*배터리|배터리|미리암페어|mah", t) && has("반입|기내|비행기|들고\\s*타|수하물|위탁", t) && !Regex("\\d+(\\.\\d+)?\\s*wh", RegexOption.IGNORE_CASE).containsMatchIn(t))
+            return "보조배터리는 용량(Wh)으로 정해져. 보통 보조배터리(3.7V) 기준으로:\n- 약 27,000mAh(100Wh) 이하: **기내에 들고 탈 수 있어**\n- 27,000~43,000mAh(100~160Wh): 항공사 승인 필요 (보통 2개까지)\n- 그보다 크면: 들고 탈 수 없어\n어떤 경우든 위탁 수하물(부치는 짐)에는 넣으면 안 돼. 용량을 숫자로 말해 주면(예: 20000mAh) 바로 계산해 줄게."
         val whGiven = Regex("(\\d+(?:\\.\\d+)?)\\s*wh", RegexOption.IGNORE_CASE).find(t)?.groupValues?.get(1)?.toDoubleOrNull()
         if (mah == null && whGiven == null) return null
         val volt = Regex("(\\d+(?:\\.\\d+)?)\\s*v(?![a-z])", RegexOption.IGNORE_CASE).find(t)?.groupValues?.get(1)?.toDoubleOrNull()
@@ -884,11 +901,11 @@ object Kit {
 
     fun unitPriceReply(t0: String): String? {
         val t = norm(t0)
-        if (!has("싸|저렴|이득|가성비|어느\\s*(게|거|쪽)|뭐가|비교|단가", t)) return null
-        val re = Regex("(\\d+(?:\\.\\d+)?)\\s*(ml|mL|l|L|리터|g|kg|키로|개|매|롤|장|구|입)\\s*(?:에|짜리|가|이)?\\s*(\\d[\\d,]*\\s*(?:만|천)?\\s*원?)")
+        if (!has("싸|쌀|저렴|이득|가성비|어느\\s*(게|거|쪽)|뭐가|머가|비교|단가", t)) return null
+        val re = Regex("(\\d+(?:\\.\\d+)?)\\s*(ml|mL|미리리터|밀리리터|미리|밀리|l|L|리터|g|그램|kg|키로|개|매|롤|장|구|입)[^\\d,]{0,8}?(\\d[\\d,]*\\s*(?:만|천)?\\s*원)")
         val items = re.findAll(t).mapNotNull { m ->
             val q = m.groupValues[1].toDouble(); val u = m.groupValues[2].lowercase(); val price = won(m.groupValues[3]) ?: return@mapNotNull null
-            val (base, dim) = when (u) { "ml" -> q to "ml"; "l", "리터" -> q * 1000 to "ml"; "g" -> q to "g"; "kg", "키로" -> q * 1000 to "g"; else -> q to "개" }
+            val (base, dim) = when (u) { "ml", "미리", "밀리", "미리리터", "밀리리터" -> q to "ml"; "l", "리터" -> q * 1000 to "ml"; "g", "그램" -> q to "g"; "kg", "키로" -> q * 1000 to "g"; else -> q to "개" }
             if (base <= 0 || price <= 0) null else Triple(m.value.trim(), dim, price / base)
         }.toList()
         if (items.size < 2 || items.map { it.second }.distinct().size != 1) return null
@@ -1095,6 +1112,7 @@ object Kit {
             { timeReply(t) } to "시간 계산 → 앱이 정확히 계산",
             { ageReply(t) } to "나이·띠·별자리 → 앱이 정확히 계산",
             { gpaReply(t) } to "학점 평균 → 앱이 정확히 계산",
+            { wageReply(t) } to "시급 계산 → 앱이 정확히 계산",
             { mathReply(t) } to "합·팩토리얼·신발 사이즈 → 앱이 정확히 계산",
             { interestReply(t) } to "예금·적금 이자 → 앱이 정확히 계산",
             { baseReply(t) } to "진법 바꾸기 → 앱이 정확히 계산",

@@ -63,6 +63,10 @@ object PhoneTools {
             "볼륨" -> if (has("^(\\d+\\s*(만큼|칸|단계|%|퍼)?\\s*)?(더|조금 ?더|좀 ?더|한 ?번 ?더|다시)?\\s*(키워|올려|크게|줄여|낮춰|작게|높여|켜|꺼)", s) ||
                 has("^\\d+\\s*(%|퍼|칸)?\\s*(으로|로)\\s*(해|맞춰|바꿔)?", s)) matchEarly(a, "소리 " + s) else null
             "음악" -> if (has("^(다음|이전|전|다시|멈춰|일시 ?정지|정지|재생|틀어|계속)", s)) matchEarly(a, "노래 " + s) else null
+            // 0.4.30: '자동회전 켜줘' 다음 '꺼줘'
+            "자동 회전" -> if (has("^(다시\\s*|도로\\s*|이제\\s*|그거\\s*)?(켜|꺼|끄|잠가|풀어)", s)) matchEarly(a, "자동 회전 " + s) else null
+            "방해 금지" -> if (has("^(다시\\s*|도로\\s*|이제\\s*|그거\\s*)?(켜|꺼|끄|풀어|해제)", s)) matchEarly(a, "방해 금지 " + s) else null
+            "밝기" -> if (has("^(더|조금\\s*더|좀\\s*더)?\\s*(밝게|어둡게|올려|줄여|키워|낮춰)|^\\d+\\s*(%|퍼|프로)", s)) matchEarly(a, "밝기 " + s) else null
             else -> null
         }
     }
@@ -201,6 +205,8 @@ object PhoneTools {
             }
         }
         // 밝기 (시스템 설정 바꾸기 권한 필요)
+        // 0.4.30: 자동 밝기 다시 켜기 ('밝기 조절 풀어줘')
+        if (has("자동\\s*밝기|밝기\\s*(조절|고정)?\\s*(풀어|원래대로|되돌려|자동)|밝기\\s*자동", t) && !has("꺼|끄", t)) return Act("자동 밝기", null) { autoBright(it) }
         if (has("밝기|화면 ?(밝게|어둡게|밝아|어두워)", t) && has("올려|키워|밝게|최대|줄여|낮춰|어둡게|최소|\\d+\\s*(%|퍼|프로)", t)) {
             val n = Regex("(\\d+)\\s*(%|퍼센트|퍼|프로)").find(t)?.groupValues?.get(1)?.toIntOrNull()
             val target = when {
@@ -223,7 +229,8 @@ object PhoneTools {
                 ?: Regex("(\\d+)\\s*시간").find(t)?.groupValues?.get(1)?.toIntOrNull()?.times(60) ?: if (has("뽀모도로", t)) 25 else 50
             return Act("집중 모드", null) { focusOn(it, min.coerceIn(1, 240)) }
         }
-        if (has("집중|공부|뽀모도로", t) && has("끝|그만|종료|멈춰|다\\s*했|꺼|끄|해제", t) && !has("몇|얼마|언제|싫|\\?", t) && Life.focusRunning(a))
+        if (Life.focusRunning(a) && !has("몇|얼마|언제|싫|\\?", t) && (has("집중|공부|뽀모도로", t) && has("끝|그만|종료|멈춰|다\\s*했|꺼|끄|해제", t) ||
+                has("^(아니\\s*)?(끝|그만|종료|다\\s*했어|끝났어|끝났다|끝냈어|멈춰)", t.trim()) || has("(모드|타이머|방해\\s*금지)\\s*(도\\s*)?(꺼|끄|해제|풀어)|꺼야지", t)))
             return Act("집중 모드", null) { focusOff(it) }
         if (has("진동\\s*(모드|으로|로)|매너\\s*모드", t) && !has("끄|꺼|풀어|해제", t)) return Act("볼륨", null) { ringer(it, android.media.AudioManager.RINGER_MODE_VIBRATE) }
         if (has("(진동|매너|무음)\\s*(모드)?\\s*(꺼|끄|풀어|해제)|소리\\s*모드", t)) return Act("볼륨", null) { ringer(it, android.media.AudioManager.RINGER_MODE_NORMAL) }
@@ -307,9 +314,10 @@ object PhoneTools {
     private fun focusOn(a: Activity, min: Int): String {
         val nm = a.getSystemService(android.app.NotificationManager::class.java)
         val dndOk = nm.isNotificationPolicyAccessGranted
+        a.getSharedPreferences("nao", 0).edit().putBoolean("focusDndWas", false).apply()
         if (dndOk) try {
             nm.setInterruptionFilter(android.app.NotificationManager.INTERRUPTION_FILTER_PRIORITY)
-            a.getSharedPreferences("nao", 0).edit().putBoolean("focusDnd", true).apply()
+            a.getSharedPreferences("nao", 0).edit().putBoolean("focusDnd", true).putBoolean("focusDndWas", true).apply()
         } catch (_: Throwable) {}
         val timerOk = try {
             a.startActivity(Intent(AlarmClock.ACTION_SET_TIMER).putExtra(AlarmClock.EXTRA_LENGTH, min * 60)
@@ -327,9 +335,12 @@ object PhoneTools {
             try { a.getSystemService(android.app.NotificationManager::class.java).setInterruptionFilter(android.app.NotificationManager.INTERRUPTION_FILTER_ALL) } catch (_: Throwable) {}
             p.edit().putBoolean("focusDnd", false).apply()
         }
+        val plan = Life.focusPlan(a)
         val m = Life.focusEnd(a)
         if (m < 0) return "집중 모드가 켜져 있지 않았어."
         val today = Life.studyToday(a)
+        if (m < plan) return "집중 모드 껐어. 이번에 **${m}분** 집중했어 (오늘 모두 ${today / 60}시간 ${today % 60}분)." +
+            (if (p.getBoolean("focusDndWas", true)) " 방해 금지도 풀었어." else "") + "\n시계 앱의 ${plan}분 타이머는 나오가 끌 수 없어서, 알림이 울리면 꺼 줘."
         return "수고했어! 이번에 **${m}분** 집중했어. 오늘 모두 ${today / 60}시간 ${today % 60}분이야."
     }
 
@@ -434,6 +445,14 @@ object PhoneTools {
     }
 
     /** 밝기: target 0~100, -1 밝게, -2 어둡게. '시스템 설정 변경' 권한이 없으면 그 화면을 연다 */
+    private fun autoBright(a: Activity): String {
+        if (!Settings.System.canWrite(a)) {
+            try { a.startActivity(Intent(Settings.ACTION_MANAGE_WRITE_SETTINGS, Uri.parse("package:" + a.packageName))) } catch (_: Throwable) {}
+            return "자동 밝기를 켜려면 '시스템 설정 변경' 허용이 필요해. 열린 화면에서 나오를 켜고 다시 말해 줘."
+        }
+        return try { Settings.System.putInt(a.contentResolver, Settings.System.SCREEN_BRIGHTNESS_MODE, Settings.System.SCREEN_BRIGHTNESS_MODE_AUTOMATIC); "자동 밝기를 다시 켰어. 이제 주변 밝기에 맞춰 바뀌어." } catch (_: Throwable) { "이 폰에서는 자동 밝기를 못 켰어." }
+    }
+
     private fun brightness(a: Activity, target: Int): String {
         if (!Settings.System.canWrite(a)) {
             try { a.startActivity(Intent(Settings.ACTION_MANAGE_WRITE_SETTINGS, Uri.parse("package:" + a.packageName))) } catch (_: Throwable) {}

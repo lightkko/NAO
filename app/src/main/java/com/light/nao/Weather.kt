@@ -320,7 +320,9 @@ object Weather {
             try {
                 val sunset = java.time.LocalDateTime.parse(ss)
                 val now = java.time.LocalDateTime.now()
-                if (now.isAfter(sunset)) append("\n- 해가 졌어 (${hourMin(sunset)}). 해 진 뒤 비행은 따로 승인이 필요해.")
+                val sunrise = try { java.time.LocalDateTime.parse(r.days.first().sunrise) } catch (_: Throwable) { null }
+                if (sunrise != null && now.isBefore(sunrise)) append("\n- 아직 해가 안 떴어 (해 뜨는 시각 ${hourMin(sunrise)}). 밤 비행은 따로 승인이 필요해.")
+                else if (now.isAfter(sunset)) append("\n- 해가 졌어 (${hourMin(sunset)}). 해 진 뒤 비행은 따로 승인이 필요해.")
                 else append("\n- 해 지는 시각 ${hourMin(sunset)}까지 날릴 수 있어.")
             } catch (_: Throwable) {}
         }
