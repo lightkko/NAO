@@ -227,6 +227,21 @@ object Weather {
         else -> date.dayOfWeek.getDisplayName(java.time.format.TextStyle.FULL, java.util.Locale.KOREAN)
     }
 
+    /** '미세먼지 어때'에는 미세먼지만 (0.4.3) */
+    fun dustSentence(r: Report): String {
+        if (r.pm10 == null && r.pm25 == null) return "${r.place.name} 미세먼지 정보를 지금은 못 받았어."
+        val g10 = r.pm10?.let { pm10Grade(it) }; val g25 = r.pm25?.let { pm25Grade(it) }
+        val worst = listOfNotNull(g10, g25).maxByOrNull { listOf("좋음", "보통", "나쁨", "매우 나쁨").indexOf(it) } ?: "보통"
+        val tip = when (worst) {
+            "좋음" -> "공기 깨끗해. 환기하기 좋은 날이야."
+            "보통" -> "무난해. 민감하면 오래 밖에 있을 때만 조심해."
+            "나쁨" -> "밖에 오래 있으면 마스크 쓰는 게 좋아. 환기는 짧게."
+            else -> "꼭 마스크 쓰고, 밖에서 운동은 쉬는 게 좋아."
+        }
+        return "${r.place.name} 지금 " + listOfNotNull(r.pm10?.let { "미세먼지 **$g10**(${Math.round(it)}㎍/㎥)" }, r.pm25?.let { "초미세먼지 **$g25**(${Math.round(it)}㎍/㎥)" }).joinToString(", ") +
+            "야.\n$tip"
+    }
+
     /** 앱이 바로 하는 짧은 대답 */
     fun sentence(r: Report, offset: Int): String {
         val sb = StringBuilder()

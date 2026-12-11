@@ -71,6 +71,7 @@ class MainActivity : Activity() {
         const val REQ_VOICE = 14
         const val REQ_PICK_FILE = 15
         const val REQ_CAMERA = 16
+        const val REQ_PERM_WAIT = 41
         const val ACTION_VOICE = "com.light.nao.VOICE"
         const val ACTION_NEW = "com.light.nao.NEW"
         const val ACTION_TODO = "com.light.nao.TODO"
@@ -1316,9 +1317,26 @@ class MainActivity : Activity() {
     private val toolTag = Regex("\\[\\s*(검색|브라우저)\\s*:\\s*([^\\]]+)\\]")
 
     /** 화면에 보일 글에서 표시들을 숨긴다 (쓰는 중인 반쪽 표시도) */
+    /** 파이썬 코드를 앱이 바로 돌려 보여 줄 때는, 두뇌가 짐작한 '실행하면 결과는 ~' 문장을 뺀다 (0.4.2: '결과는 1' 같은 틀린 말) */
+    private fun stripRunClaims(s: String): String {
+        if (!prefs.getBoolean("autoRun", true)) return s
+        val parts = s.split("```")
+        if (parts.size < 3) return s
+        val hasPy = parts.filterIndexed { i, _ -> i % 2 == 1 }.any { it.trimStart().lowercase().startsWith("py") && !it.contains("input(") }
+        if (!hasPy) return s
+        val claim = Regex("(실행하면|실행 ?결과|결과는|결과가|출력은|출력 ?결과|출력돼|출력된다|값은)[^\\n.!?]{0,40}(나와|나올|나온|이야|야|돼|된다|입니다|출력|이에요|예요)[^\\n]*")
+        return parts.mapIndexed { i, part ->
+            if (i % 2 == 1) part
+            else part.lines().filterNot { l -> claim.containsMatchIn(l) && l.length < 120 }.joinToString("\n")
+        }.joinToString("```").replace(Regex("\\n{3,}"), "\n\n").trim()
+    }
+
     private fun hideTags(s: String): String {
         var t = memTag.replace(s, "")
         t = Regex("\\[\\s*(검색|브라우저)\\s*:[^\\]]*\\]").replace(t, "")
+        // 0.4.3: 짝 없는 '[기억]', 지어낸 '[첨부 파일: …]', '[지금: …]' 따라 쓰기 지우기
+        t = Regex("(?m)^\\s*\\[\\s*(기억|첨부 ?파일|지금|파일|예전 대화에서 찾은 내용|바로 앞에[^\\]]*)[^\\]]{0,80}\\]\\s*$").replace(t, "")
+        t = Regex("\\[\\s*기억\\s*\\]").replace(t, "")
         val open = t.lastIndexOf('[')
         if (open >= 0 && t.indexOf(']', open) < 0 && t.length - open < 40) {
             val tail = t.substring(open)
@@ -1331,6 +1349,11 @@ class MainActivity : Activity() {
     private val agentInbox = mutableListOf<String>()
     /** 바로 전에 두뇌로 간 짧은 말 (이어 말하기용) */
     private var lastPlain: String? = null
+    /** 마지막 폰 조작 말 ('다시' 하면 한 번 더) */
+    private var lastActText: String? = null
+    /** 지금 이야기하는 주제 (할 일 등) — 두뇌로 간 말이 있어도 10분은 기억 */
+    private var lastTopic: String? = null
+    private var lastTopicTime = 0L
 
     /** 앱이 두뇌 없이 바로 답한 대화. 두뇌의 대화에는 안 들어가 있어서, 다음에 두뇌에게 물을 때 앞에 붙여 준다
      *  (0.4.1에서 '우유 다 했어 → 남은 할 일 1개' 다음 '뭔데'를 두뇌가 못 알아들은 문제) */
@@ -1409,6 +1432,11 @@ class MainActivity : Activity() {
         val plain = image == null && file == null
         val prevShort = lastPlain
         lastPlain = if (plain) t else null
+        // '다시', '한 번 더' → 방금 한 폰 조작을 다시
+        if (plain && lastActText != null && Router.has("^(다시|다시 ?해 ?줘?|다시 ?해 ?봐|한 ?번 ?더|재시도|다시 ?시도)[.!~]*$", t)) {
+            PhoneTools.matchEarly(this, lastActText!!)?.let { handleAct(t, it); return }
+        }
+        if (plain && Router.has("할\\s*일|할일|투두", t)) { lastTopic = "todo"; lastTopicTime = System.currentTimeMillis() }
         // 이어 말하기 (0.4.0): '손전등 켜줘' 다음의 '꺼줘', '꺼줘' 다음의 '아니 손전등'
         if (plain) {
             PhoneTools.followUp(this, t)?.let { handleAct(t, it); return }
@@ -1436,13 +1464,42 @@ class MainActivity : Activity() {
 
         // 할 일·메모, 날짜, 계산, 단위 (0.4.0: 앱이 정확하게 바로 처리)
         if (plain) {
-            val todoFollow = lastLocalKind == "todo" && System.currentTimeMillis() - lastLocalTime < 10 * 60_000 &&
-                t.length <= 16 && Router.has("^(뭔데|뭐야|뭐|뭐지|그게 뭔데|뭐 ?남았|뭐가 ?남았|남은 ?거|뭐 ?있|보여|할 ?일|아니 ?할 ?일)", t.trim())
+            val todoTalk = (lastLocalKind == "todo" && System.currentTimeMillis() - lastLocalTime < 10 * 60_000) ||
+                (lastTopic == "todo" && System.currentTimeMillis() - lastTopicTime < 10 * 60_000)
+            val todoFollow = todoTalk && t.length <= 16 &&
+                Router.has("^(뭔데|뭐야|뭐|뭐지|그게 뭔데|뭐 ?남았|뭐가 ?남았|남은 ?(게|거|것)|남은게|뭐 ?있|보여|할 ?일|아니 ?할 ?일)", t.trim())
             (Todo.handle(this, t) ?: if (todoFollow) Todo.handle(this, "할 일 보여줘") else null)?.let {
                 val b = localReply(room, t, it, listOf("질문 받음", "할 일·메모로 판단 → 앱이 바로 처리")); refreshPanel()
                 lastLocalKind = "todo"; lastLocalTime = System.currentTimeMillis()
+                lastTopic = "todo"; lastTopicTime = lastLocalTime
                 if (it.startsWith("할 일에") || it.startsWith("할 일 ")) quickReplies(b, listOf("할 일 보여줘"))
                 return
+            }
+            // 내 할 일을 표·엑셀로: 앱이 진짜 할 일 목록으로 바로 만든다 (0.4.2: 두뇌가 빈 표를 지어냄)
+            val fmt0 = Router.fileFormat(t)
+            if (Router.has("할\\s*일|할일|투두", t) && (fmt0 != null || Router.has("표로", t)) && Todo.list(this, "todo").isNotEmpty()) {
+                val items = Todo.list(this, "todo").sortedWith(compareBy({ it.done }, { it.time }))
+                val table = "## 할 일 목록\n\n| 할 일 | 상태 | 넣은 날 |\n| --- | --- | --- |\n" +
+                    items.joinToString("\n") { "| ${it.text} | ${if (it.done) "끝" else "남음"} | ${Todo.short(it.time)} |" }
+                val reply = "할 일 ${items.size}개를 표로 정리했어" + (if (fmt0 != null) " (파일도 만들었어)" else "") + ".\n\n" + table
+                val b = localReply(room, t, reply, listOf("질문 받음", "내 할 일 표 → 앱이 할 일 목록으로 바로 만듦"))
+                if (fmt0 != null) saveAnswer(fmt0, table, b)
+                return
+            }
+            // 알림 예약 목록·취소
+            if (Router.has("^(내\\s*)?(알림\\s*)?예약\\s*(목록|뭐|뭐 ?있어|보여|알려|확인)|^예약한\\s*(알림|거)\\s*(뭐|보여|알려)", t.trim())) {
+                val list = Reminders.all(this).filter { it.at > System.currentTimeMillis() }.sortedBy { it.at }
+                val reply = if (list.isEmpty()) "예약된 알림이 없어." else "예약 ${list.size}개야.\n\n" + list.mapIndexed { i, r ->
+                    "${i + 1}. " + Reminders.whenText(java.time.LocalDateTime.ofInstant(java.time.Instant.ofEpochMilli(r.at), java.time.ZoneId.systemDefault()), r.repeat) + " · " + r.msg
+                }.joinToString("\n") + "\n\n취소하려면 '예약 1번 취소'처럼 말해 줘."
+                localReply(room, t, reply, listOf("질문 받음", "예약 목록 → 앱이 바로 보여 줌")); return
+            }
+            Regex("예약\\s*(\\d+)\\s*번\\s*(취소|지워|삭제)|(\\d+)\\s*번\\s*예약\\s*(취소|지워|삭제)").find(t)?.let { mm ->
+                val n = (mm.groupValues[1].ifEmpty { mm.groupValues[3] }).toInt()
+                val list = Reminders.all(this).filter { it.at > System.currentTimeMillis() }.sortedBy { it.at }
+                val r = list.getOrNull(n - 1)
+                val reply = if (r == null) "예약 ${n}번은 없어." else { Reminders.remove(this, r.id); "예약 '${r.msg}' 취소했어." }
+                localReply(room, t, reply, listOf("질문 받음", "예약 취소 → 앱이 바로 처리")); refreshPanel(); return
             }
             Calc.dateReply(t)?.let { localReply(room, t, it, listOf("질문 받음", "날짜 계산 → 앱이 정확히 계산")); return }
             Calc.unitReply(t)?.let { localReply(room, t, it, listOf("질문 받음", "단위 바꾸기 → 앱이 정확히 계산")); return }
@@ -1477,6 +1534,12 @@ class MainActivity : Activity() {
             val kind = mapOf("pdf" to "PDF", "docx" to "워드", "xlsx" to "엑셀", "csv" to "CSV", "md" to "마크다운", "txt" to "텍스트")[format]
             toBrain += "\n\n(앱이 네 답을 $kind 파일로 바로 저장해 줄 거야. '복사해서 붙여넣어'나 '파일은 못 만들어' 같은 말은 하지 말고, 파일에 들어갈 내용만 잘 써." +
                 (if (format == "xlsx" || format == "csv") " 내용은 꼭 마크다운 표 하나로 써." else "") + ")"
+        }
+        // 할 일 이야기면 진짜 할 일 목록을 같이 준다 (두뇌가 지어내지 않게)
+        if (plain && (Router.has("할\\s*일|할일|투두|남은", t) || (lastTopic == "todo" && System.currentTimeMillis() - lastTopicTime < 10 * 60_000))) {
+            val open = Todo.open(this)
+            toBrain = "[사용자의 할 일 목록 (앱에 저장된 진짜 목록)]\n" + (if (open.isEmpty()) "(남은 할 일 없음)" else open.joinToString("\n") { "- " + it.text }) + "\n\n[사용자 말]\n" + toBrain
+            proc.add("할 일 목록 ${open.size}개를 같이 줌")
         }
         // 클립보드 (복사한 글 요약·번역)
         if (plain && Router.has("클립보드|복사한\\s*(거|것|글|내용)|복사해\\s*둔", t)) {
@@ -1591,7 +1654,8 @@ class MainActivity : Activity() {
             } else if (shown.isEmpty()) {
                 renderAnswer(box, if (ok) "(대답이 멈췄어)" else "문제가 생겼어. 한 번 더 말해 줘.", done = true)
             } else {
-                val finalText = shown
+                val finalText = stripRunClaims(shown)
+                if (finalText != shown) proc.add("코드 결과를 짐작한 문장은 뺌 (앱이 실제로 실행해서 보여 줌)")
                 renderAnswer(box, finalText, done = true, autoRun = true)
                 store.addMessage(room, Store.Msg(false, finalText, steps = proc.steps.toList()))
                 (box.getTag(R.id.nao_format) as? String)?.let { f -> saveAnswer(f, finalText, box) }
@@ -2661,7 +2725,8 @@ if(btn){btn.click();return 'click';}return 'none';})()""", null)
                 val off = Weather.dayOffset(t)
                 weatherCard(box, r)
                 if (Weather.simple(t)) {
-                    endAnswer(box, Weather.sentence(r, off))
+                    val dustOnly = Router.has("미세먼지|초미세|공기", t) && !Router.has("날씨|기온|비|눈|우산|덥|춥|몇 ?도", t)
+                    endAnswer(box, if (dustOnly) Weather.dustSentence(r) else Weather.sentence(r, off))
                     quickReplies(box, if (off == 0) listOf("내일 날씨는?", "이번 주 날씨", "우산 챙겨야 돼?") else listOf("오늘 날씨는?", "이번 주 날씨"))
                 }
                 else {
@@ -2883,14 +2948,64 @@ if(btn){btn.click();return 'click';}return 'none';})()""", null)
 
     // ═════════════════════════ 폰 조작 실행 ═════════════════════════
 
-    private fun handleAct(t: String, act: PhoneTools.Act) {
+    private var permWait: ((Boolean) -> Unit)? = null
+
+    /** 권한을 물어보고, 답이 오면 then(허용했는지) */
+    private fun askPerms(perms: Array<String>, then: (Boolean) -> Unit) {
+        val miss = perms.filter { checkSelfPermission(it) != android.content.pm.PackageManager.PERMISSION_GRANTED }
+        if (miss.isEmpty()) { then(true); return }
+        permWait = then
+        requestPermissions(miss.toTypedArray(), REQ_PERM_WAIT)
+    }
+
+    override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults)
+        if (requestCode == REQ_PERM_WAIT) {
+            val w = permWait; permWait = null
+            // 위치처럼 '대략/정확' 둘 중 하나만 허용해도 된다
+            val ok = grantResults.isNotEmpty() && grantResults.any { it == android.content.pm.PackageManager.PERMISSION_GRANTED }
+            w?.invoke(ok)
+        }
+    }
+
+    private fun permName(p: String) = when {
+        p.contains("CONTACTS") -> "연락처"
+        p.contains("LOCATION") -> "위치"
+        p.contains("CALENDAR") -> "캘린더"
+        p.contains("CALL_PHONE") -> "전화"
+        else -> "권한"
+    }
+
+    private fun handleAct(t: String, act: PhoneTools.Act, reuse: LinearLayout? = null) {
         val room = store.current
-        addUserBubble(t)
-        store.addMessage(room, Store.Msg(true, t))
-        val box = newAnswerBox()
-        val proc = Proc(box)
-        proc.add("질문 받음")
-        proc.add("스스로 판단: 폰 조작 (${act.label})")
+        if (reuse == null) {
+            addUserBubble(t)
+            store.addMessage(room, Store.Msg(true, t))
+        }
+        val box = reuse ?: newAnswerBox()
+        val proc = procOf(box)
+        if (reuse == null) { proc.add("질문 받음"); proc.add("스스로 판단: 폰 조작 (${act.label})") }
+        lastActText = t
+        val miss = PhoneTools.missing(this, act)
+        if (miss.isNotEmpty()) {
+            // 0.4.3: 권한 창에서 허용하면 다시 말하지 않아도 바로 이어서 한다
+            val names = miss.map { permName(it) }.distinct().joinToString(", ")
+            proc.status("$names 권한을 기다리는 중")
+            renderAnswer(box, "이걸 하려면 $names 권한이 필요해. 뜨는 창에서 허용해 줘.")
+            askPerms(miss.toTypedArray()) { ok ->
+                if (ok) {
+                    proc.add("$names 권한 받음 → 이어서 함")
+                    val again = PhoneTools.matchEarly(this, t) ?: act
+                    handleAct(t, again, box)
+                } else {
+                    proc.add("$names 권한 거절"); proc.finish()
+                    val r = "권한이 없어서 못 했어. 설정 → 권한에서 언제든 켤 수 있어."
+                    renderAnswer(box, r, done = true)
+                    store.addMessage(room, Store.Msg(false, r, steps = proc.steps.toList()))
+                }
+            }
+            return
+        }
         fun go() {
             val reply = try { act.run(this) } catch (e: Throwable) { "하다가 문제가 생겼어: ${e.message}" }
             noteLocal(t, reply, "act")
@@ -2990,7 +3105,11 @@ if(btn){btn.click();return 'click';}return 'none';})()""", null)
     /** 표 */
     private fun tableView(rows: List<List<String>>): View {
         val cols = rows.maxOfOrNull { it.size } ?: 0
-        val tl = android.widget.TableLayout(this).apply { background = rounded(CARD, 10, LINE); clipToOutline = true }
+        val tl = android.widget.TableLayout(this).apply {
+            background = rounded(CARD, 10, LINE); clipToOutline = true
+            // 0.4.3: 표가 말풍선보다 좁으면 칸을 늘려서 꽉 채운다 (넓으면 옆으로 밀어서 봄)
+            isStretchAllColumns = true
+        }
         rows.forEachIndexed { r, row ->
             val tr = android.widget.TableRow(this)
             for (c in 0 until cols) {
@@ -3009,6 +3128,7 @@ if(btn){btn.click();return 'click';}return 'none';})()""", null)
         }
         return HorizontalScrollView(this).apply {
             isHorizontalScrollBarEnabled = false
+            isFillViewport = true
             addView(tl, FrameLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT))
             post { scrollTo(0, 0) }
         }

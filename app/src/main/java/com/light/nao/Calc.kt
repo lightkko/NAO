@@ -24,7 +24,10 @@ object Calc {
         val c = w.trim().lastOrNull() ?: return false
         if (c in '가'..'힣') return (c - '가') % 28 != 0
         if (c.isDigit()) return c in "013678"
-        return c.lowercaseChar() in "lmn"
+        // 영어 단위는 읽는 말로: km(킬로미터)·cm·mb → 받침 없음, kg(킬로그램)·g(그램)·t(톤) → 받침
+        val word = w.trim().takeLastWhile { it.isLetter() }.lowercase()
+        if (word.isNotEmpty() && word.all { it in 'a'..'z' }) return word in setOf("kg", "g", "mg", "t")
+        return false
     }
     fun eun(w: String) = if (batchim(w)) "은" else "는"
     fun iya(w: String) = if (batchim(w)) "이야" else "야"
@@ -32,8 +35,21 @@ object Calc {
 
     // ═════════ 계산식 ═════════
 
+    /** 끝의 ?!. 와 '퍼·프로·퍼센트'를 정리 (0.4.2: '30평은 몇 제곱미터??', '15퍼'를 못 알아들음) */
+    fun norm(t: String): String = t.trim().replace(Regex("[?？!.~]+$"), "").trim()
+        .replace(Regex("(\\d)\\s*(퍼센트|퍼|프로)(?![가-힣])"), "$1%")
+
+    /** 계산식을 사람이 보기 좋게: '12만 곱하기 3' → '12만 × 3' */
+    fun pretty(t: String): String = norm(t)
+        .replace(Regex("(계산해\\s*줘?|계산\\s*좀|계산|얼마야|얼마지|얼마|몇이야|몇이지|이야|이지|야|=|좀|줘|해)\\s*$"), "")
+        .replace(Regex("(은|는)\\s*$"), "").trim()
+        .replace(Regex("\\s*곱하기\\s*|\\s*[xX*×]\\s*"), " × ").replace(Regex("\\s*나누기\\s*|\\s*[/÷]\\s*"), " ÷ ")
+        .replace(Regex("\\s*더하기\\s*|\\s*\\+\\s*"), " + ").replace(Regex("\\s*빼기\\s*"), " − ")
+        .replace(Regex("\\s+"), " ").trim()
+
     /** '계산해줘' 같은 말을 떼고 식만 남긴다. 식이 아니면 null */
-    fun expression(t: String): String? {
+    fun expression(t0: String): String? {
+        val t = norm(t0)
         var s = t.trim()
             .replace(Regex("(계산해\\s*줘?|계산\\s*좀|계산|얼마야|얼마지|얼마|몇이야|몇이지|은\\?|는\\?|이야|이지|야|=|\\?|좀|줘|해)\\s*$"), "")
             .replace(Regex("(은|는)\\s*$"), "").trim()
@@ -100,7 +116,8 @@ object Calc {
         return r
     }
 
-    fun calcReply(t: String): String? {
+    fun calcReply(t0: String): String? {
+        val t = norm(t0)
         // 'A의 B%' / 'A에서 B% 할인'
         Regex("([0-9,.]+\\s*(?:억|만|천)?)\\s*(?:원)?\\s*(?:의|에서)\\s*([0-9.]+)\\s*%\\s*(할인|빼면|더하면|올리면|인상)?").find(t)?.let { m ->
             val base = expression(m.groupValues[1] + "+0")?.let { e -> try { eval(e) } catch (_: Throwable) { null } } ?: return@let
@@ -115,8 +132,7 @@ object Calc {
         val e = expression(t) ?: return null
         return try {
             val v = eval(e)
-            val shown = e.replace("*", " × ").replace("/", " ÷ ").replace("+", " + ").replace(Regex("(?<=[0-9)])-"), " - ")
-            "$shown = **${n(v)}**"
+            "${pretty(t)} = **${n(v)}**"
         } catch (_: Throwable) { null }
     }
 
@@ -139,7 +155,8 @@ object Calc {
         return UNITS.firstOrNull { u -> u.names.split("|").any { it == w } }
     }
 
-    fun unitReply(t: String): String? {
+    fun unitReply(t0: String): String? {
+        val t = norm(t0)
         // 온도
         Regex("(?:화씨|섭씨)?\\s*(-?[0-9.]+)\\s*(?:도|°)?\\s*(화씨|섭씨|°?F|°?C)?\\s*(?:는|은|를|을|면)?\\s*(?:몇\\s*도|몇)?\\s*(화씨|섭씨|°?F|°?C)\\s*(?:로|으로)?").find(t)?.let { m ->
             if (!Router.has("화씨|섭씨|°F|°C|\\dF\\b|\\dC\\b", t)) return@let
@@ -202,7 +219,10 @@ object Calc {
             val c = code(w) ?: return null
             val krw = perUsd("KRW") / perUsd(c)
             val unit = if (c == "JPY" || c == "VND") 100.0 else 1.0
-            return "지금 ${if (unit > 1) "100" else "1"} $w${eun(w)} 약 **${n(Math.round(krw * unit * 100) / 100.0)}원**이야.\n(하루에 한두 번 바뀌는 기준 환율이라 은행·카드 환율과는 조금 달라.)"
+            val nm = mapOf("USD" to "달러", "JPY" to "엔", "EUR" to "유로", "CNY" to "위안", "GBP" to "파운드", "TWD" to "대만 달러", "VND" to "동",
+                "THB" to "바트", "HKD" to "홍콩 달러", "AUD" to "호주 달러", "CAD" to "캐나다 달러", "SGD" to "싱가포르 달러", "PHP" to "페소")[c] ?: w
+            val amtWord = (if (unit > 1) "100" else "1") + (if (nm.length <= 2) "" else " ") + nm
+            return "지금 $amtWord${eun(nm)} 약 **${n(Math.round(krw * unit * 100) / 100.0)}원**이야.\n(하루에 한두 번 바뀌는 기준 환율이라 은행·카드 환율과는 조금 달라.)"
         }
         var amtS = m.groupValues[1].trim()
         if (amtS in setOf("억", "만", "천")) amtS = "1$amtS"
@@ -240,7 +260,8 @@ object Calc {
         return null
     }
 
-    fun dateReply(t: String): String? {
+    fun dateReply(t0: String): String? {
+        val t = norm(t0)
         val today = LocalDate.now()
         // N일 뒤/후/전
         Regex("(\\d+)\\s*(일|주|개월|달|년)\\s*(뒤|후|전|지나면)").find(t)?.let { m ->

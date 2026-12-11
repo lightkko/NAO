@@ -67,7 +67,7 @@ kotlin {
 
 dependencies {
     // 0.4.3: 0.18.1은 글자를 조각으로 보낼 때 한글·숫자가 빠지거나 겹치는 버그가 있음 (0.19.0에서 고쳐짐)
-    implementation("com.google.ai.edge.litertlm:litertlm-android:0.20.2")
+    implementation("com.google.ai.edge.litertlm:litertlm-android:[0.19.0, 0.21.0)")  // 0.19.0 이상 (버그 수정본) 중 가장 새것
     implementation("androidx.webkit:webkit:1.12.1")
     // PDF 글 읽기 (첨부 파일)
     implementation("com.tom-roush:pdfbox-android:2.0.27.0")
