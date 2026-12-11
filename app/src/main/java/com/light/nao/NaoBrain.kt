@@ -259,6 +259,9 @@ def add(a, b):
         }
     }
 
+    /** 대화 기록이 바뀌었을 때: 다음 말에서 대화를 새로 열게 한다 */
+    fun forgetConversation() { key = "" }
+
     /** 두뇌를 내려놓는다 (GPU ↔ CPU 바꿀 때). 끝나면 onDone. */
     fun unload(onDone: () -> Unit) {
         worker.execute {

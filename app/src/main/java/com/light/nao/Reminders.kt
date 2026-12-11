@@ -25,7 +25,7 @@ import java.util.Locale
  */
 object Reminders {
 
-    data class R(val id: Int, val at: Long, val msg: String)
+    data class Item(val id: Int, val at: Long, val msg: String)
 
     private const val PREFS = "nao_reminders"
     const val CHANNEL = "nao_remind"
@@ -146,21 +146,21 @@ object Reminders {
 
     // ───────── 저장과 예약 ─────────
 
-    fun all(ctx: Context): List<R> {
+    fun all(ctx: Context): List<Item> {
         val arr = try { JSONArray(ctx.getSharedPreferences(PREFS, 0).getString("list", "[]")) } catch (_: Throwable) { JSONArray() }
-        return (0 until arr.length()).map { arr.getJSONObject(it) }.map { R(it.getInt("id"), it.getLong("at"), it.getString("msg")) }
+        return (0 until arr.length()).map { arr.getJSONObject(it) }.map { Item(it.getInt("id"), it.getLong("at"), it.getString("msg")) }
             .sortedBy { it.at }
     }
 
-    private fun saveAll(ctx: Context, list: List<R>) {
+    private fun saveAll(ctx: Context, list: List<Item>) {
         val arr = JSONArray()
         list.forEach { arr.put(JSONObject().put("id", it.id).put("at", it.at).put("msg", it.msg)) }
         ctx.getSharedPreferences(PREFS, 0).edit().putString("list", arr.toString()).apply()
     }
 
-    fun add(ctx: Context, at: LocalDateTime, msg: String): R {
+    fun add(ctx: Context, at: LocalDateTime, msg: String): Item {
         val ms = at.atZone(ZoneId.systemDefault()).toInstant().toEpochMilli()
-        val r = R((System.currentTimeMillis() % 1_000_000_000).toInt(), ms, msg)
+        val r = Item((System.currentTimeMillis() % 1_000_000_000).toInt(), ms, msg)
         saveAll(ctx, all(ctx) + r)
         schedule(ctx, r)
         return r
@@ -177,7 +177,7 @@ object Reminders {
         PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
     )
 
-    fun schedule(ctx: Context, r: R) {
+    fun schedule(ctx: Context, r: Item) {
         val am = ctx.getSystemService(AlarmManager::class.java)
         val p = pi(ctx, r.id, r.msg)
         try {

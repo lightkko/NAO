@@ -2295,7 +2295,7 @@ if(btn){btn.click();return 'click';}return 'none';})()""", null)
         chatList.removeView(box)
         if (chatList.childCount > 0) chatList.removeViewAt(chatList.childCount - 1)  // 내 말풍선
         // 대화 기록이 바뀌었으니 두뇌의 대화도 새로 연다
-        NaoBrain.key = ""
+        NaoBrain.forgetConversation()
         if (q.image != null && java.io.File(q.image).exists()) setImage(q.image)
         input.setText(q.text)
         onSendOrStop()
