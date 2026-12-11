@@ -1,0 +1,498 @@
+package com.light.nao
+
+import android.content.Context
+import org.json.JSONArray
+import org.json.JSONObject
+import java.time.DayOfWeek
+import java.time.Instant
+import java.time.LocalDate
+import java.time.LocalDateTime
+import java.time.LocalTime
+import java.time.ZoneId
+import java.time.temporal.ChronoUnit
+import java.time.temporal.TemporalAdjusters
+
+/**
+ * 생활 기록 (0.4.7): 말로 쓰는 가계부, 출근·퇴근 근무 기록과 급여, 수업 시간표.
+ * 전부 폰 안에만 저장한다. 두뇌를 거치지 않고 앱이 바로 처리해서 숫자가 틀리지 않는다.
+ */
+object Life {
+
+    private fun has(p: String, t: String) = Regex(p, RegexOption.IGNORE_CASE).containsMatchIn(t)
+    private fun prefs(ctx: Context) = ctx.getSharedPreferences("nao_life", Context.MODE_PRIVATE)
+    private fun load(ctx: Context, key: String): MutableList<JSONObject> {
+        val a = try { JSONArray(prefs(ctx).getString(key, "[]")) } catch (_: Throwable) { JSONArray() }
+        return MutableList(a.length()) { a.getJSONObject(it) }
+    }
+    private fun save(ctx: Context, key: String, items: List<JSONObject>) {
+        val a = JSONArray(); items.forEach { a.put(it) }
+        prefs(ctx).edit().putString(key, a.toString()).apply()
+    }
+    private fun getNum(ctx: Context, key: String): Long = prefs(ctx).getString(key, "")?.toLongOrNull() ?: 0L
+    private fun setNum(ctx: Context, key: String, v: Long) = prefs(ctx).edit().putString(key, v.toString()).apply()
+
+    private val zone: ZoneId get() = ZoneId.systemDefault()
+    private fun ldt(ms: Long) = LocalDateTime.ofInstant(Instant.ofEpochMilli(ms), zone)
+    private fun ms(t: LocalDateTime) = t.atZone(zone).toInstant().toEpochMilli()
+    private fun md(d: LocalDate) = "${d.monthValue}/${d.dayOfMonth}(${d.dayOfWeek.getDisplayName(java.time.format.TextStyle.SHORT, java.util.Locale.KOREAN)})"
+    private fun w(v: Long) = Kit.n(v) + "원"
+    private fun norm(t: String) = t.trim().replace(Regex("[!.~]+$"), "").trim()
+    private fun batchim(x: String): Boolean { val c = x.trim().lastOrNull() ?: return false; if (c in '가'..'힣') return (c - '가') % 28 != 0; if (c.isDigit()) return c in "013678"; return c.isLetter() && c.lowercaseChar() in "lmnr" }
+    private fun eul(x: String) = if (batchim(x)) "을" else "를"
+    /** 겹치지 않는 번호 (같은 1/1000초에 둘을 넣어도 안 겹치게) */
+    private var lastId = 0L
+    private fun nextId(): Long { lastId = maxOf(System.currentTimeMillis(), lastId + 1); return lastId }
+    private fun hm(min: Long): String { val h = min / 60; val m = min % 60; return when { h > 0 && m > 0 -> "${h}시간 ${m}분"; h > 0 -> "${h}시간"; else -> "${m}분" } }
+
+    /** '어제', '그제', '12월 5일', '지난 금요일' → 날짜 */
+    private fun dayOf(t: String, today: LocalDate): LocalDate {
+        if (has("그저께|그제", t)) return today.minusDays(2)
+        if (has("어제", t)) return today.minusDays(1)
+        Regex("(\\d{1,2})\\s*월\\s*(\\d{1,2})\\s*일").find(t)?.let { m ->
+            return try { LocalDate.of(today.year, m.groupValues[1].toInt(), m.groupValues[2].toInt()).let { if (it.isAfter(today)) it.minusYears(1) else it } } catch (_: Throwable) { today }
+        }
+        return today
+    }
+
+    // ═════════════════════ 가계부 ═════════════════════
+
+    private val CATS = linkedMapOf(
+        "카페" to "커피|카페|스타벅스|스벅|이디야|메가\\s*커피|빽다방|투썸|컴포즈|라떼|아메리카노|음료|버블티|공차|스무디",
+        "식비" to "밥|점심|저녁|아침|식당|배달|치킨|피자|햄버거|버거|라면|김밥|국밥|떡볶이|분식|고기|삼겹|족발|보쌈|마라|초밥|회|편의점|간식|과자|아이스크림|빵|도시락|식비|외식|야식|술|맥주|소주|짜장|짬뽕|돈가스|돈까스|쌀국수|샌드위치|햄|우동|찌개|탕|덮밥|브런치|맘스터치|맥도날드|롯데리아|버거킹|배민|요기요|쿠팡이츠",
+        "교통" to "택시|버스|지하철|교통|기름|주유|ktx|기차|srt|고속버스|톨게이트|주차|카카오\\s*t|따릉이|킥보드|비행기|항공",
+        "쇼핑" to "옷|신발|쿠팡|다이소|올리브영|쇼핑|무신사|화장품|가방|11번가|지마켓|알리|테무|네이버\\s*페이|이마트|홈플러스|코스트코",
+        "생활" to "월세|관리비|통신비|휴대폰\\s*요금|폰\\s*요금|핸드폰\\s*요금|전기|가스|수도|인터넷|생필품|세탁|미용실|이발|머리|보험",
+        "문화" to "영화|게임|노래방|pc방|피시방|책|공연|콘서트|넷플릭스|유튜브|구독|스팀|놀이공원|여행|숙소|호텔|전시|볼링|당구",
+        "의료" to "병원|약국|약값|치과|안과|진료|피부과",
+        "교육" to "학원|교재|등록금|수강|강의|인강|자격증|시험\\s*접수",
+        "선물" to "선물|축의금|부조|조의금|경조사|생일",
+    )
+    fun category(what: String): String = CATS.entries.firstOrNull { has(it.value, what) }?.key ?: "기타"
+
+    private const val SPEND = "썼어|썼다|썼음|씀|샀어|샀다|샀음|냈어|냈다|냄|결제|지출|나갔어|나감|사\\s*먹었어|사먹음|사\\s*줬어|충전했어|긁었어"
+    private const val EARN = "들어왔어|들어옴|들어왔다|받았어|받음|받았다|입금|벌었어|벌었다"
+
+    private fun item(id: Long, at: Long, amt: Long, cat: String, memo: String, inc: Boolean) =
+        JSONObject().put("id", id).put("at", at).put("amt", amt).put("cat", cat).put("memo", memo).put("inc", inc)
+
+    fun ledger(ctx: Context) = load(ctx, "ledger")
+
+    var lastLedgerAdd = 0L
+
+    private fun range(t: String, today: LocalDate): Triple<LocalDate, LocalDate, String> = when {
+        has("오늘", t) -> Triple(today, today, "오늘")
+        has("어제", t) -> Triple(today.minusDays(1), today.minusDays(1), "어제")
+        has("지난\\s*주|저번\\s*주", t) -> { val a = today.with(TemporalAdjusters.previousOrSame(DayOfWeek.MONDAY)).minusWeeks(1); Triple(a, a.plusDays(6), "지난주") }
+        has("이번\\s*주|금주|일주일", t) -> Triple(today.with(TemporalAdjusters.previousOrSame(DayOfWeek.MONDAY)), today, "이번 주")
+        has("지난\\s*달|저번\\s*달|전달", t) -> { val a = today.minusMonths(1).withDayOfMonth(1); Triple(a, a.with(TemporalAdjusters.lastDayOfMonth()), "지난달(${a.monthValue}월)") }
+        has("올해|1년|일년", t) -> Triple(today.withDayOfYear(1), today, "올해")
+        else -> Triple(today.withDayOfMonth(1), today, "이번 달(${today.monthValue}월)")
+    }
+
+    /** 가계부 말이면 대답, 아니면 null. table=true면 표로 */
+    fun ledgerHandle(ctx: Context, t0: String, now: LocalDateTime = LocalDateTime.now()): String? {
+        val t = norm(t0)
+        val today = now.toLocalDate()
+        val isLedger = has("가계부|지출|수입|용돈\\s*기입장", t)
+        // 예산
+        Regex("(?:한\\s*달|이번\\s*달|월)?\\s*예산\\s*(?:은|을|를)?\\s*(${Kit.AMT})\\s*(?:으로|로)?\\s*(?:잡아|정해|해\\s*줘|설정|할게|야)?").find(t)?.let { m ->
+            if (!has("예산", t) || has("얼마|남았|남은|몇", t)) return@let
+            val v = Kit.won(m.groupValues[1]) ?: return@let
+            setNum(ctx, "budget", v)
+            return "한 달 예산을 **${w(v)}**으로 정했어. 가계부를 볼 때 남은 돈도 같이 알려 줄게." + budgetLine(ctx, today)
+        }
+        if (has("예산", t) && has("얼마|남았|남은|몇", t)) {
+            val b = getNum(ctx, "budget")
+            return if (b == 0L) "아직 예산이 없어. '한 달 예산 50만원'처럼 말해 줘." else "이번 달 예산은 ${w(b)}이야." + budgetLine(ctx, today)
+        }
+        // 지우기
+        if (isLedger || (now.toLocalDate() == today && System.currentTimeMillis() - lastLedgerAdd < 10 * 60_000)) {
+            Regex("(?:가계부\\s*)?(\\d+)\\s*번\\s*(?:지워|삭제|빼|취소)").find(t)?.let { m ->
+                if (!isLedger) return@let
+                val list = monthItems(ctx, today)
+                val k = m.groupValues[1].toInt()
+                val it = list.getOrNull(k - 1) ?: return "가계부 ${k}번은 없어. '가계부 보여줘'로 번호를 확인해 줘."
+                save(ctx, "ledger", ledger(ctx).filter { x -> x.getLong("id") != it.getLong("id") })
+                return "가계부에서 ${k}번(${it.getString("memo")} ${w(it.getLong("amt"))})을 지웠어."
+            }
+            if (has("^(방금|아까|마지막)\\s*(거|것|꺼)?\\s*(지워|취소|삭제|빼|잘못)", t) || (isLedger && has("방금|마지막", t) && has("지워|취소|삭제|빼", t))) {
+                val all = ledger(ctx)
+                val last = all.maxByOrNull { it.getLong("id") } ?: return "지울 가계부 기록이 없어."
+                save(ctx, "ledger", all.filter { it.getLong("id") != last.getLong("id") })
+                lastLedgerAdd = 0L
+                return "방금 적은 '${last.getString("memo")} ${w(last.getLong("amt"))}'을 지웠어."
+            }
+        }
+        // 보기·합계
+        val ask = has("얼마|몇|보여|알려|정리|합계|총|내역|목록|확인|어때|표로|엑셀|분석", t) && !has(SPEND + "|" + EARN, t.replace(Regex("얼마\\s*(썼|냈|벌었|받았)"), ""))
+        val spendQ = has("얼마\\s*(썼|씀|나갔|냈)|지출|가계부|소비|돈\\s*(얼마|어디)", t)
+        if ((isLedger && (ask || t.length <= 8)) || (spendQ && ask) || has("얼마\\s*(썼|씀|나갔|냈)", t)) {
+            if (has("예약|알림|할\\s*일|메모", t)) return null
+            return summary(ctx, t, today, table = has("보여|내역|목록|표|엑셀|자세히|전부", t))
+        }
+        // 적기: 수입
+        if (has(EARN, t) || has("^(월급|알바비|용돈|급여|상여|보너스|환급)", t)) {
+            val am = Regex(Kit.AMT).findAll(t).map { it.value.trim() }.firstOrNull { (Kit.won(it) ?: 0) >= 10 } ?: return null
+            if (!has("원|만|천", am) && !isLedger) return null
+            if (has("몇|얼마|\\?|할인|%|퍼|환율|달러|엔", t)) return null
+            if (!has("월급|알바비|용돈|급여|상여|보너스|환급|입금|수입|돈|이자|당근|중고|팔아", t) && !isLedger) return null
+            val v = Kit.won(am)!!
+            val memo = clean(t.replace(am, " "), EARN)
+            val d = dayOf(t, today)
+            val all = ledger(ctx)
+            all.add(item(nextId(), ms(if (d == today) now else d.atTime(12, 0)), v, "수입", memo.ifEmpty { "수입" }, true))
+            save(ctx, "ledger", all); lastLedgerAdd = System.currentTimeMillis()
+            return "가계부에 수입 **${w(v)}**(${memo.ifEmpty { "수입" }}) 적었어." + monthLine(ctx, today)
+        }
+        // 적기: 지출
+        val spendVerb = has(SPEND, t)
+        if (!spendVerb && !isLedger) return null
+        if (has("몇|얼마|\\?|할인|%|퍼센트|환율|달러|엔화|유로|나누|명이|n빵|더치", t)) return null
+        val am = Regex(Kit.AMT).findAll(t).map { it.value.trim() }.firstOrNull { (Kit.won(it) ?: 0) >= 10 } ?: return null
+        if (!has("원|만|천", am) && !isLedger && !spendVerb) return null
+        val v = Kit.won(am) ?: return null
+        var memo = clean(t.replace(am, " "), SPEND)
+        if (memo.isEmpty()) memo = "지출"
+        val cat = category(memo)
+        val d = dayOf(t, today)
+        val all = ledger(ctx)
+        all.add(item(nextId(), ms(if (d == today) now else d.atTime(12, 0)), v, cat, memo, false))
+        save(ctx, "ledger", all); lastLedgerAdd = System.currentTimeMillis()
+        val dayTotal = all.filter { !it.optBoolean("inc") && ldt(it.getLong("at")).toLocalDate() == d }.sumOf { it.getLong("amt") }
+        return "가계부에 **$memo ${w(v)}**($cat) 적었어. ${if (d == today) "오늘" else md(d)} 지출 합계는 ${w(dayTotal)}이야." + budgetLine(ctx, today) +
+            "\n(잘못 적었으면 '방금 거 지워')"
+    }
+
+    private fun clean(s: String, verbs: String) = s.replace(Regex("가계부\\s*(에|에다|에다가)?|$verbs|했어|해\\s*줘|적어\\s*줘|적어|기록해?\\s*줘?|넣어\\s*줘?|오늘|어제|그제|그저께|\\d{1,2}\\s*월\\s*\\d{1,2}\\s*일|에서|으로|로|을|를|에|[:：,]"), " ")
+        .replace(Regex("\\s+"), " ").trim().trim('을', '를', '에', '로').trim().take(30)
+
+    private fun monthItems(ctx: Context, today: LocalDate) = ledger(ctx).filter { ldt(it.getLong("at")).toLocalDate().let { d -> d.year == today.year && d.monthValue == today.monthValue } }.sortedWith(compareBy({ it.getLong("at") }, { it.getLong("id") }))
+
+    private fun monthLine(ctx: Context, today: LocalDate): String {
+        val m = monthItems(ctx, today)
+        val inc = m.filter { it.optBoolean("inc") }.sumOf { it.getLong("amt") }
+        val out = m.filter { !it.optBoolean("inc") }.sumOf { it.getLong("amt") }
+        return " 이번 달 수입 ${w(inc)}, 지출 ${w(out)}."
+    }
+
+    private fun budgetLine(ctx: Context, today: LocalDate): String {
+        val b = getNum(ctx, "budget"); if (b <= 0) return ""
+        val out = monthItems(ctx, today).filter { !it.optBoolean("inc") }.sumOf { it.getLong("amt") }
+        val left = b - out
+        val daysLeft = ChronoUnit.DAYS.between(today, today.with(TemporalAdjusters.lastDayOfMonth())) + 1
+        return if (left >= 0) "\n이번 달 예산 ${w(b)} 중 **${w(left)} 남았어** (하루 ${w(left / daysLeft)}씩 쓸 수 있어)."
+        else "\n이번 달 예산 ${w(b)}을 **${w(-left)} 넘었어**."
+    }
+
+    fun summary(ctx: Context, t: String, today: LocalDate, table: Boolean): String {
+        val (a, b, label) = range(t, today)
+        var items = ledger(ctx).filter { val d = ldt(it.getLong("at")).toLocalDate(); !d.isBefore(a) && !d.isAfter(b) }.sortedWith(compareBy({ it.getLong("at") }, { it.getLong("id") }))
+        val catQ = CATS.keys.firstOrNull { has(it, t) } ?: CATS.entries.firstOrNull { (k, p) -> has(p, t.replace(Regex("가계부|얼마|썼어|썼|지출"), "")) && k != "기타" }?.key
+        if (catQ != null) items = items.filter { it.getString("cat") == catQ || has(CATS[catQ] ?: catQ, it.getString("memo")) }
+        val out = items.filter { !it.optBoolean("inc") }
+        val inc = items.filter { it.optBoolean("inc") }
+        if (items.isEmpty()) return "$label${if (catQ != null) " $catQ" else ""} 가계부 기록이 없어.\n'점심 8000원 썼어'처럼 말하면 바로 적어 줄게."
+        val sb = StringBuilder()
+        sb.append("$label${if (catQ != null) " $catQ" else ""} 지출은 **${w(out.sumOf { it.getLong("amt") })}**이야 (${out.size}건).")
+        if (inc.isNotEmpty()) sb.append(" 수입은 ${w(inc.sumOf { it.getLong("amt") })}.")
+        if (catQ == null && out.isNotEmpty()) {
+            val byCat = out.groupBy { it.getString("cat") }.mapValues { e -> e.value.sumOf { it.getLong("amt") } }.entries.sortedByDescending { it.value }
+            sb.append("\n" + byCat.joinToString(" · ") { "${it.key} ${w(it.value)}" })
+        }
+        if (label.startsWith("이번 달")) sb.append(budgetLine(ctx, today))
+        if (table) {
+            val month = monthItems(ctx, today)
+            sb.append("\n\n| 번호 | 날짜 | 내용 | 분류 | 금액 |\n| --- | --- | --- | --- | --- |\n")
+            sb.append(items.joinToString("\n") { x ->
+                val no = month.indexOfFirst { it.getLong("id") == x.getLong("id") }.let { if (it >= 0) "${it + 1}" else "-" }
+                "| $no | ${md(ldt(x.getLong("at")).toLocalDate())} | ${x.getString("memo")} | ${x.getString("cat")} | ${if (x.optBoolean("inc")) "+" else ""}${w(x.getLong("amt"))} |"
+            })
+            sb.append("\n\n지우려면 '가계부 3번 지워'처럼 말해 줘.")
+        }
+        return sb.toString()
+    }
+
+    // ═════════════════════ 근무 기록 ═════════════════════
+
+    fun shifts(ctx: Context) = load(ctx, "work")
+    fun wage(ctx: Context) = getNum(ctx, "wage")
+
+    /** '9시', '오후 6시 반', '18:30' → 시각. 오전/오후 말이 없으면 now에 가까운 지난 시각으로 */
+    private fun timeIn(t: String, base: LocalDateTime): LocalDateTime? {
+        val m = Regex("(오전|오후|아침|저녁|밤|새벽|낮)?\\s*(\\d{1,2})\\s*(?::\\s*(\\d{2})|시\\s*(?:(\\d{1,2})\\s*분|(반))?)").find(t) ?: return null
+        if (!has("시|:", m.value)) return null
+        var h = m.groupValues[2].toInt()
+        val mi = m.groupValues[3].toIntOrNull() ?: m.groupValues[4].toIntOrNull() ?: if (m.groupValues[5].isNotEmpty()) 30 else 0
+        val ap = m.groupValues[1]
+        if (h > 23 || mi > 59) return null
+        if (ap in setOf("오후", "저녁", "밤") && h < 12) h += 12
+        if (ap == "낮" && h < 6) h += 12
+        if (ap in setOf("오전", "새벽", "아침") && h == 12) h = 0
+        var at = base.toLocalDate().atTime(h, mi)
+        if (ap.isEmpty() && h < 12 && m.groupValues[3].isEmpty()) {
+            val pm = at.plusHours(12)
+            if (!pm.isAfter(base) && pm.isAfter(at)) at = pm
+        }
+        return at
+    }
+
+    private fun shiftMin(s: JSONObject): Long {
+        val e = s.optLong("end"); if (e == 0L) return 0
+        return ((e - s.getLong("start")) / 60_000 - s.optLong("rest")).coerceAtLeast(0)
+    }
+
+    fun workHandle(ctx: Context, t0: String, now: LocalDateTime = LocalDateTime.now()): String? {
+        val t = norm(t0)
+        val today = now.toLocalDate()
+        // 시급
+        Regex("시급\\s*(?:은|을|를|이)?\\s*(${Kit.AMT})").find(t)?.let { m ->
+            if (has("부터|까지|일했|근무", t)) return@let
+            if (has("얼마|몇|\\?", t) && !has("으로|로\\s*(해|정해|바꿔|설정)|이야$|야$", t)) return@let
+            val v = Kit.won(m.groupValues[1]) ?: return@let
+            if (v < 1000 || v > 1_000_000) return@let
+            setNum(ctx, "wage", v)
+            return "시급을 **${w(v)}**으로 정했어. 이제 근무 기록을 볼 때 급여도 같이 계산해 줄게."
+        }
+        val list = shifts(ctx)
+        val open = list.firstOrNull { it.optLong("end") == 0L }
+        val question = has("몇|얼마|언제|\\?|하기\\s*싫|길|날씨|옷|준비|늦|지각|버스|지하철|막차", t)
+        // 출근
+        if (has("^(지금\\s*|방금\\s*|나\\s*)?((오전|오후|아침|낮)?\\s*\\d{1,2}\\s*(시|:)\\s*(\\d{1,2}\\s*분|반|\\d{2})?\\s*(에)?\\s*)?출근(했어|했다|함|완료|!|\\s*찍어\\s*줘?|\\s*기록(해\\s*줘)?|\\s*할게|\\s*해요|했어요)?$", t) && !question) {
+            if (open != null) return "이미 출근 중이야 (${md(ldt(open.getLong("start")).toLocalDate())} ${Kit.clock(ldt(open.getLong("start")).toLocalTime())}부터). 끝나면 '퇴근'이라고 말해 줘."
+            var at = timeIn(t, now) ?: now
+            if (at.isAfter(now.plusMinutes(5))) at = at.minusDays(1)
+            list.add(JSONObject().put("id", nextId()).put("start", ms(at)).put("end", 0L).put("rest", 0L))
+            save(ctx, "work", list)
+            return "출근 기록했어 (**${Kit.clock(at.toLocalTime())}**). 오늘도 힘내! 끝나면 '퇴근'이라고 말해 줘."
+        }
+        // 퇴근
+        if (has("^(지금\\s*|방금\\s*|나\\s*)?((오전|오후|저녁|밤|낮)?\\s*\\d{1,2}\\s*(시|:)\\s*(\\d{1,2}\\s*분|반|\\d{2})?\\s*(에)?\\s*)?퇴근(했어|했다|함|완료|!|\\s*찍어\\s*줘?|\\s*기록(해\\s*줘)?|\\s*할게|했어요)?(\\s*(휴게|쉬는\\s*시간|점심\\s*시간|밥\\s*시간)\\s*\\S+)?$", t) && !question) {
+            if (open == null) return "출근 기록이 없어. '9시부터 6시까지 일했어'처럼 한 번에 말해도 돼."
+            var at = timeIn(t.replace(Regex("(휴게|쉬는\\s*시간|점심\\s*시간|밥\\s*시간).*$"), ""), now) ?: now
+            val st = ldt(open.getLong("start"))
+            if (at.isBefore(st)) at = at.plusDays(1)
+            val rest = restMin(t)
+            open.put("end", ms(at)).put("rest", rest)
+            save(ctx, "work", list)
+            val min = shiftMin(open)
+            val wg = wage(ctx)
+            return "퇴근 기록했어! 오늘은 **${hm(min)}** 일했어 (${Kit.clock(st.toLocalTime())}~${Kit.clock(at.toLocalTime())}${if (rest > 0) ", 쉬는 시간 ${rest}분 뺌" else ""})." +
+                (if (wg > 0) " 시급 ${w(wg)}으로 **${w(Math.round(wg * min / 60.0))}**이야." else "\n시급을 알려 주면 급여도 계산해 줄게 ('시급 10320원').") + "\n수고했어!"
+        }
+        // 한 번에: '오늘 9시부터 6시까지 일했어', '어제 10시~4시 알바'
+        Regex("(.*?)(\\d{1,2}\\s*(?::\\s*\\d{2}|시\\s*(?:\\d{1,2}\\s*분|반)?))\\s*(?:부터|~|-|에서)\\s*(.*?\\d{1,2}\\s*(?::\\s*\\d{2}|시\\s*(?:\\d{1,2}\\s*분|반)?))\\s*(?:까지)?\\s*(.*)$").find(t)?.let { m ->
+            if (!has("일했|근무|알바|일함|출근|일\\s*했|근무했|했어|기록", t) || question) return@let
+            if (!has("일했|근무|알바|일함|일\\s*했", t)) return@let
+            val d = dayOf(t, today)
+            val sa = rangeClock(m.groupValues[1].takeLast(6) + m.groupValues[2]) ?: return@let
+            val sb0 = rangeClock(m.groupValues[3]) ?: return@let
+            var stMin = sa.first
+            if (!sa.second && stMin / 60 in 1..6) stMin += 12 * 60
+            var enMin = sb0.first
+            if (!sb0.second && enMin <= stMin) enMin += 12 * 60
+            while (enMin <= stMin) enMin += 24 * 60
+            val startAt = d.atStartOfDay().plusMinutes(stMin.toLong())
+            val endAt = d.atStartOfDay().plusMinutes(enMin.toLong())
+            val rest = restMin(t)
+            val s = JSONObject().put("id", nextId()).put("start", ms(startAt)).put("end", ms(endAt)).put("rest", rest)
+            list.add(s); save(ctx, "work", list)
+            val min = shiftMin(s); val wg = wage(ctx)
+            return "${md(d)} 근무를 적었어: ${Kit.clock(startAt.toLocalTime())}~${Kit.clock(endAt.toLocalTime())}, **${hm(min)}**${if (rest > 0) " (쉬는 시간 ${rest}분 뺌)" else ""}." +
+                (if (wg > 0) " 급여 **${w(Math.round(wg * min / 60.0))}**." else "")
+        }
+        // 지우기
+        Regex("(?:근무|출근|알바)\\s*(?:기록)?\\s*(\\d+)\\s*번\\s*(?:지워|삭제|취소)").find(t)?.let { m ->
+            val month = monthShifts(ctx, today)
+            val k = m.groupValues[1].toInt()
+            val s = month.getOrNull(k - 1) ?: return "근무 기록 ${k}번은 없어."
+            save(ctx, "work", list.filter { it.getLong("id") != s.getLong("id") })
+            return "근무 기록 ${k}번(${md(ldt(s.getLong("start")).toLocalDate())})을 지웠어."
+        }
+        if (has("출근|근무", t) && has("취소|지워|잘못", t) && open != null) {
+            save(ctx, "work", list.filter { it.getLong("id") != open.getLong("id") })
+            return "방금 출근 기록을 지웠어."
+        }
+        // 보기
+        if (has("근무|알바|일했|일한|시급|급여|월급|알바비|주휴", t) && has("몇\\s*시간|얼마|보여|기록|정리|합계|총|계산|알려|엑셀|표", t)) {
+            if (has("최저\\s*시급|최저\\s*임금", t)) return null
+            return workSummary(ctx, t, today, table = has("보여|기록|표|엑셀|목록|자세히", t))
+        }
+        return null
+    }
+
+    /** '9시', '오후 6시 반', '18:30' → (분, 오전·오후를 말했는지) */
+    private fun rangeClock(s: String): Pair<Int, Boolean>? {
+        Regex("(\\d{1,2})\\s*:\\s*(\\d{2})").find(s)?.let { m -> val h = m.groupValues[1].toInt(); val mi = m.groupValues[2].toInt(); if (h < 24 && mi < 60) return (h * 60 + mi) to (h >= 13 || h == 0) }
+        val m = Regex("(오전|오후|아침|저녁|밤|새벽|낮)?\\s*(\\d{1,2})\\s*시\\s*(?:(\\d{1,2})\\s*분|(반))?").find(s) ?: return null
+        var h = m.groupValues[2].toInt(); val mi = m.groupValues[3].toIntOrNull() ?: if (m.groupValues[4].isNotEmpty()) 30 else 0
+        val ap = m.groupValues[1]
+        if (h > 24 || mi > 59) return null
+        if (ap in setOf("오후", "저녁", "밤") && h < 12) h += 12
+        if (ap == "낮" && h < 6) h += 12
+        if (ap in setOf("오전", "새벽", "아침") && h == 12) h = 0
+        return (h % 24 * 60 + mi) to (ap.isNotEmpty() || h >= 13)
+    }
+
+    private fun restMin(t: String): Long {
+        val m = Regex("(?:휴게|쉬는\\s*시간|점심\\s*시간|밥\\s*시간|휴식)\\s*(?:은|이)?\\s*((?:\\d+(?:\\.\\d+)?|한|두)\\s*시간(?:\\s*반)?(?:\\s*\\d+\\s*분)?|\\d+\\s*분)").find(t) ?: return 0
+        val s = m.groupValues[1]
+        var v = 0.0
+        Regex("(\\d+(?:\\.\\d+)?|한|두)\\s*시간").find(s)?.let { v += (it.groupValues[1].toDoubleOrNull() ?: if (it.groupValues[1] == "한") 1.0 else 2.0) * 60 }
+        if (has("반", s)) v += 30
+        Regex("(\\d+)\\s*분").find(s)?.let { v += it.groupValues[1].toDouble() }
+        return v.toLong()
+    }
+
+    private fun monthShifts(ctx: Context, today: LocalDate) = shifts(ctx).filter { ldt(it.getLong("start")).toLocalDate().let { d -> d.year == today.year && d.monthValue == today.monthValue } }.sortedBy { it.getLong("start") }
+
+    fun workSummary(ctx: Context, t: String, today: LocalDate, table: Boolean): String {
+        val (a, b, label) = range(t, today)
+        val items = shifts(ctx).filter { it.optLong("end") > 0 }.filter { val d = ldt(it.getLong("start")).toLocalDate(); !d.isBefore(a) && !d.isAfter(b) }.sortedBy { it.getLong("start") }
+        val open = shifts(ctx).firstOrNull { it.optLong("end") == 0L }
+        if (items.isEmpty()) return "$label 근무 기록이 없어." + (if (open != null) " (지금 출근 중: ${Kit.clock(ldt(open.getLong("start")).toLocalTime())}부터)" else "") +
+            "\n'출근', '퇴근'이라고 말하거나 '9시부터 6시까지 일했어'처럼 말하면 적어 줄게."
+        val total = items.sumOf { shiftMin(it) }
+        val wg = wage(ctx)
+        val sb = StringBuilder("$label 근무는 **${items.size}일, ${hm(total)}**이야.")
+        if (wg > 0) {
+            val base = Math.round(wg * total / 60.0)
+            // 주휴수당(대략): 주 15시간 이상이면 (그 주 시간/40)×8×시급, 40시간까지
+            val weeks = items.groupBy { ldt(it.getLong("start")).toLocalDate().with(TemporalAdjusters.previousOrSame(DayOfWeek.MONDAY)) }
+            val juhu = weeks.values.sumOf { ws -> val h = ws.sumOf { shiftMin(it) } / 60.0; if (h >= 15) Math.round(minOf(h, 40.0) / 40 * 8 * wg) else 0L }
+            sb.append("\n시급 ${w(wg)} 기준 급여 **${w(base)}**")
+            if (juhu > 0) sb.append(" + 주휴수당 약 ${w(juhu)} = 약 **${w(base + juhu)}**")
+            sb.append("\n(세금·보험료를 빼기 전이고, 주휴수당은 주 15시간 이상 일한 주만 대략 계산했어)")
+        } else sb.append("\n시급을 알려 주면 급여도 계산해 줄게 ('시급 10320원').")
+        if (open != null) sb.append("\n지금 출근 중이야 (${Kit.clock(ldt(open.getLong("start")).toLocalTime())}부터).")
+        if (table) {
+            val month = monthShifts(ctx, today)
+            sb.append("\n\n| 번호 | 날짜 | 시간 | 일한 시간 |" + (if (wg > 0) " 급여 |" else "") + "\n| --- | --- | --- | --- |" + (if (wg > 0) " --- |" else "") + "\n")
+            sb.append(items.joinToString("\n") { s ->
+                val no = month.indexOfFirst { it.getLong("id") == s.getLong("id") }.let { if (it >= 0) "${it + 1}" else "-" }
+                val st = ldt(s.getLong("start")); val en = ldt(s.optLong("end"))
+                "| $no | ${md(st.toLocalDate())} | ${Kit.clock(st.toLocalTime())}~${Kit.clock(en.toLocalTime())} | ${hm(shiftMin(s))} |" + (if (wg > 0) " ${w(Math.round(wg * shiftMin(s) / 60.0))} |" else "")
+            })
+        }
+        return sb.toString()
+    }
+
+    // ═════════════════════ 시간표 ═════════════════════
+
+    private const val DAYS = "월화수목금토일"
+    fun classes(ctx: Context) = load(ctx, "timetable").sortedWith(compareBy({ it.optLong("day") }, { it.optLong("start") }))
+
+    private fun clockMin(m: Long) = Kit.clock(LocalTime.of((m / 60 % 24).toInt(), (m % 60).toInt()))
+
+    /** 수업 시각: 숫자만 말하면 1~7시는 오후로 */
+    private fun classTime(s: String): Long? {
+        Regex("(\\d{1,2})\\s*:\\s*(\\d{2})").find(s)?.let { m -> val h = m.groupValues[1].toInt(); val mi = m.groupValues[2].toInt(); if (h < 24 && mi < 60) return (if (h in 1..7) h + 12 else h) * 60L + mi }
+        val m = Regex("(오전|오후|아침|저녁|밤)?\\s*(\\d{1,2})\\s*시\\s*(?:(\\d{1,2})\\s*분|(반))?").find(s) ?: return null
+        var h = m.groupValues[2].toInt(); val mi = m.groupValues[3].toIntOrNull() ?: if (m.groupValues[4].isNotEmpty()) 30 else 0
+        val ap = m.groupValues[1]
+        if (h > 23 || mi > 59) return null
+        if ((ap in setOf("오후", "저녁", "밤") || (ap.isEmpty() && h in 1..7)) && h < 12) h += 12
+        return h * 60L + mi
+    }
+
+    private fun dayName(d: Long) = "${DAYS[(d - 1).toInt()]}요일"
+
+    var pendingClear = false
+
+    fun timetableHandle(ctx: Context, t0: String, now: LocalDateTime = LocalDateTime.now()): String? {
+        val t = norm(t0)
+        val tt = has("시간표|수업|강의|교시", t)
+        if (!tt) return null
+        val list = classes(ctx).toMutableList()
+        // 추가: '시간표 추가: 월 9시 정역학', '월수 1시부터 2시 반 3D설계 시간표에 넣어줘'
+        if (has("추가|넣어|등록|저장|적어", t) && (has("시간표", t) || has("\\d\\s*시|\\d:\\d{2}", t)) && !has("할\\s*일|메모|알림|예약|일정", t)) {
+            val body = t.replace(Regex("할\\s*일"), " ").replace(Regex("시간표\\s*(에|에다|에다가)?|수업\\s*(으로)?|강의|추가해?\\s*줘?|넣어\\s*줘?|등록해?\\s*줘?|저장해?\\s*줘?|적어\\s*줘?|[:：]"), " ").trim()
+            val dm = Regex("(?<![가-힣])([월화수목금토일]{1,7})(?:요일)?(?:에|엔|마다)?(?![가-힣])(?:\\s*(?:이랑|랑|하고|,|·|/)\\s*([월화수목금토일]{1,7})(?:요일)?(?:에|엔|마다)?(?![가-힣]))*").find(body) ?: return "무슨 요일 수업인지 같이 말해 줘. 예: '시간표 추가: 월수 9시부터 10시 반 정역학'"
+            val days = (dm.value.replace(Regex("요일|이랑|랑|하고|마다|에|엔|[,·/\\s]"), "")).toSet().map { DAYS.indexOf(it) + 1L }.filter { it > 0 }.sorted()
+            val rest = body.removeRange(dm.range)
+            val tm = Regex("((?:오전|오후|아침|저녁)?\\s*\\d{1,2}\\s*(?::\\s*\\d{2}|시\\s*(?:\\d{1,2}\\s*분|반)?))\\s*(?:(?:부터|~|-|에서)\\s*((?:오전|오후|저녁)?\\s*\\d{1,2}\\s*(?::\\s*\\d{2}|시\\s*(?:\\d{1,2}\\s*분|반)?))\\s*(?:까지)?)?").find(rest)
+                ?: return "몇 시 수업인지 같이 말해 줘. 예: '시간표 추가: 월 9시 정역학'"
+            val st = classTime(tm.groupValues[1]) ?: return null
+            var en = tm.groupValues[2].takeIf { it.isNotBlank() }?.let { classTime(it) } ?: (st + 75)
+            if (en <= st) en += 12 * 60
+            if (en <= st) en = st + 75
+            val nameAll = rest.removeRange(tm.range).replace(Regex("\\s+"), " ").trim().trim(',', ' ', '에', '은', '는', '을', '를')
+            if (nameAll.isEmpty()) return "수업 이름도 같이 말해 줘. 예: '시간표 추가: 월 9시 정역학'"
+            var name = nameAll; var place = ""
+            if (nameAll.contains(",")) { name = nameAll.substringBefore(",").trim(); place = nameAll.substringAfter(",").trim() }
+            else {
+                val toks = nameAll.split(Regex("\\s+"))
+                val k = toks.indexOfFirst { Regex("(관|호|실|동|센터|홀|캠퍼스|강의실)$").containsMatchIn(it) || Regex("\\d{3}|-").containsMatchIn(it) || it.startsWith("(") }
+                if (k > 0) { name = toks.take(k).joinToString(" "); place = toks.drop(k).joinToString(" ").trim('(', ')') }
+            }
+            var id = nextId(); lastId += 20
+            days.forEach { d -> list.add(JSONObject().put("id", id++).put("day", d).put("start", st).put("end", en).put("name", name).put("place", place)) }
+            save(ctx, "timetable", list)
+            return "시간표에 **$name**${eul(name)} 넣었어: ${days.joinToString("·") { DAYS[(it - 1).toInt()].toString() }} ${clockMin(st)}~${clockMin(en)}${if (place.isNotEmpty()) " · $place" else ""}." +
+                "\n'오늘 수업 뭐야', '다음 수업', '시간표 보여줘'로 볼 수 있어. 수업 10분 전 알림은 '수업 알림 켜줘'."
+        }
+        // 지우기
+        if (has("지워|삭제|빼", t)) {
+            Regex("(\\d+)\\s*번").find(t)?.let { m ->
+                val k = m.groupValues[1].toInt(); val c = list.getOrNull(k - 1) ?: return "시간표 ${k}번은 없어."
+                save(ctx, "timetable", list.filter { it.getLong("id") != c.getLong("id") })
+                return "시간표 ${k}번(${dayName(c.getLong("day"))} ${c.getString("name")})을 지웠어."
+            }
+            if (has("전부|다\\s*지워|모두|전체", t)) {
+                if (list.isEmpty()) return "시간표가 이미 비어 있어."
+                save(ctx, "timetable", emptyList())
+                return "시간표 ${list.size}개를 모두 지웠어."
+            }
+            val hit = list.filter { c -> t.contains(c.getString("name")) }
+            if (hit.isNotEmpty()) {
+                save(ctx, "timetable", list.filter { c -> hit.none { it.getLong("id") == c.getLong("id") } })
+                return "시간표에서 ${hit.first().getString("name")} ${hit.size}개를 지웠어."
+            }
+            return "어떤 수업을 지울지 말해 줘. '시간표 보여줘'로 번호를 보고 '시간표 2번 지워'라고 하면 돼."
+        }
+        if (has("알림", t)) return null   // 수업 알림은 앱 화면에서 처리
+        if (list.isEmpty()) return if (has("뭐|보여|알려|있어|언제|몇|다음", t)) "아직 시간표가 없어. '시간표 추가: 월수 9시부터 10시 반 정역학 공학관 301'처럼 말해 줘." else null
+        // 다음 수업
+        if (has("다음\\s*(수업|강의)|이번\\s*수업|지금\\s*수업|곧\\s*수업", t)) {
+            val nowMin = now.hour * 60L + now.minute
+            for (k in 0..7) {
+                val d = now.toLocalDate().plusDays(k.toLong())
+                val dow = d.dayOfWeek.value.toLong()
+                val c = list.filter { it.getLong("day") == dow && (k > 0 || it.getLong("end") > nowMin) }.minByOrNull { it.getLong("start") } ?: continue
+                val st = c.getLong("start")
+                val ing = k == 0 && st <= nowMin
+                val left = if (k == 0 && !ing) st - nowMin else -1
+                val whenW = when { ing -> "지금 수업 중"; k == 0 -> "오늘 ${clockMin(st)} (${if (left >= 60) "${left / 60}시간 ${left % 60}분" else "${left}분"} 뒤)"; k == 1 -> "내일 ${clockMin(st)}"; else -> "${md(d)} ${clockMin(st)}" }
+                return "다음 수업은 **${c.getString("name")}**이야 — $whenW${if (c.optString("place").isNotEmpty()) ", ${c.optString("place")}" else ""}." +
+                    (if (ing) " (${clockMin(c.getLong("end"))}에 끝나)" else "")
+            }
+        }
+        // 오늘·내일·요일 수업
+        val dayQ = when {
+            has("오늘", t) -> now.toLocalDate()
+            has("내일", t) -> now.toLocalDate().plusDays(1)
+            has("모레", t) -> now.toLocalDate().plusDays(2)
+            else -> Regex("([월화수목금토일])요일").find(t)?.let { m -> now.toLocalDate().with(TemporalAdjusters.nextOrSame(DayOfWeek.of(DAYS.indexOf(m.groupValues[1]) + 1))) }
+        }
+        if (dayQ != null && has("수업|강의|시간표|교시", t)) {
+            val dow = dayQ.dayOfWeek.value.toLong()
+            val cs = list.filter { it.getLong("day") == dow }
+            val label = if (dayQ == now.toLocalDate()) "오늘(${dayName(dow)})" else if (dayQ == now.toLocalDate().plusDays(1)) "내일(${dayName(dow)})" else md(dayQ)
+            if (cs.isEmpty()) return "${label}은 수업이 없어! 🎉"
+            return "$label 수업 ${cs.size}개야.\n" + cs.joinToString("\n") { "- ${clockMin(it.getLong("start"))}~${clockMin(it.getLong("end"))} **${it.getString("name")}**${if (it.optString("place").isNotEmpty()) " · ${it.optString("place")}" else ""}" }
+        }
+        // 전체 보기
+        if (has("보여|알려|뭐|정리|전체|목록|표|확인", t)) {
+            return "시간표야 (${list.size}개).\n\n| 번호 | 요일 | 시간 | 수업 | 장소 |\n| --- | --- | --- | --- | --- |\n" +
+                list.mapIndexed { i, c -> "| ${i + 1} | ${DAYS[(c.getLong("day") - 1).toInt()]} | ${clockMin(c.getLong("start"))}~${clockMin(c.getLong("end"))} | ${c.getString("name")} | ${c.optString("place")} |" }.joinToString("\n") +
+                "\n\n고치려면 '시간표 2번 지워' 다음 다시 추가해 줘."
+        }
+        return null
+    }
+
+    /** 브리핑용: 오늘 수업 한 줄들 */
+    fun todayClasses(ctx: Context, d: LocalDate = LocalDate.now()): List<String> =
+        classes(ctx).filter { it.getLong("day") == d.dayOfWeek.value.toLong() }.map { "${clockMin(it.getLong("start"))} ${it.getString("name")}" + if (it.optString("place").isNotEmpty()) " (${it.optString("place")})" else "" }
+
+    /** 수업 알림용: (요일, 시작 분, 이름) */
+    fun classSlots(ctx: Context) = classes(ctx).map { Triple(it.getLong("day").toInt(), it.getLong("start").toInt(), it.getString("name")) }
+}

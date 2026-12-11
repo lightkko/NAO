@@ -959,8 +959,9 @@ class MainActivity : Activity() {
         renderAnswer(hi, "$hello\n뭐든 편하게 말해 줘. 폰 조작, 일정, 날씨, 계산, 파일 정리, 조사까지 할 수 있어.")
         // 추천 말 (누르면 바로 보냄)
         val ideas = listOf("오늘 날씨 어때?", "오늘 브리핑 해줘", "할 일 보여줘", "1시간 뒤에 물 마시라고 알려줘",
-            "비 오면 아침에 알려줘", "카톡 뭐 왔어?", "100달러는 원화로 얼마야?", "손전등 켜줘",
-            "크리스마스까지 며칠 남았어?", "배터리 얼마나 남았어?", "소리 50%로", "예약 목록 보여줘")
+            "다음 공휴일 언제야?", "뉴욕 지금 몇 시야?", "점심 8000원 썼어", "이번 달 가계부 보여줘",
+            "출근", "오늘 수업 뭐야?", "설날 언제야?", "짜장면 짬뽕 중에 골라줘",
+            "카톡 뭐 왔어?", "100달러는 원화로 얼마야?", "배터리 얼마나 남았어?", "예약 목록 보여줘")
         val flow = android.widget.HorizontalScrollView(this).apply { isHorizontalScrollBarEnabled = false }
         val rowsBox = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(38), 0, dp(12), 0) }
         ideas.chunked(4).forEach { chunk ->
@@ -1566,6 +1567,36 @@ class MainActivity : Activity() {
                 val r = list.getOrNull(n - 1)
                 val reply = if (r == null) "예약 ${n}번은 없어." else { Reminders.remove(this, r.id); "예약 '${r.msg}' 취소했어." }
                 localReply(room, t, reply, listOf("질문 받음", "예약 취소 → 앱이 바로 처리")); refreshPanel(); return
+            }
+            // 수업 알림 (0.4.7): 시간표의 수업마다 매주 시작 10분 전 알림
+            if (Router.has("수업|강의", t) && Router.has("알림", t) && !Router.has("할\\s*일|메모", t)) {
+                val off = Router.has("꺼|끄|취소|지워|없애|그만|해제", t)
+                val old = Reminders.all(this).filter { it.msg.startsWith("수업 알림") }
+                val reply = if (off) {
+                    old.forEach { Reminders.remove(this, it.id) }
+                    if (old.isEmpty()) "켜져 있는 수업 알림이 없어." else "수업 알림 ${old.size}개를 껐어."
+                } else {
+                    val slots = Life.classSlots(this)
+                    if (slots.isEmpty()) "시간표가 비어 있어. 먼저 '시간표 추가: 월 9시 정역학'처럼 넣어 줘."
+                    else {
+                        old.forEach { Reminders.remove(this, it.id) }
+                        askNotiPermission()
+                        val now = java.time.LocalDateTime.now()
+                        slots.forEach { (day, start, name) ->
+                            var at = now.toLocalDate().with(java.time.temporal.TemporalAdjusters.nextOrSame(java.time.DayOfWeek.of(day))).atStartOfDay().plusMinutes((start - 10).toLong())
+                            if (!at.isAfter(now)) at = at.plusWeeks(1)
+                            Reminders.add(this, at, "수업 알림: $name 10분 뒤 시작", repeat = "weekly")
+                        }
+                        "수업 ${slots.size}개마다 시작 10분 전에 알려 줄게. 끄려면 '수업 알림 꺼줘'."
+                    }
+                }
+                localReply(room, t, reply, listOf("질문 받음", "수업 알림 → 시간표로 매주 알림 예약")); refreshPanel(); return
+            }
+            // 가계부·근무 기록·시간표 (0.4.7): 앱이 폰 안에 바로 적고 계산한다
+            (Life.workHandle(this, t) ?: Life.ledgerHandle(this, t) ?: Life.timetableHandle(this, t))?.let { r ->
+                val b = localReply(room, t, r, listOf("질문 받음", "생활 기록(가계부·근무·시간표) → 앱이 바로 처리"))
+                Router.fileFormat(t)?.let { f -> if (r.contains("| --- |")) saveAnswer(f, r.substring(r.indexOf("|")), b) }
+                refreshPanel(); return
             }
             // 공휴일·음력·세계 시간·시간 계산·나이·학점·더치페이·숫자 읽기·무작위 (0.4.7)
             Kit.reply(t)?.let { (a, step) -> localReply(room, t, a, listOf("질문 받음", step)); return }
@@ -3509,6 +3540,14 @@ function runJs(id, code){ var out=[]; var log=console.log; console.log=function(
                     "- " + Reminders.pretty(java.time.LocalDateTime.ofInstant(java.time.Instant.ofEpochMilli(it.at), java.time.ZoneId.systemDefault())) + " " + it.msg }).append("\n\n")
                 sb.append("## 할 일\n").append(if (todos.isEmpty()) "남은 할 일은 없어." else todos.take(8).joinToString("\n") { "- " + it.text })
                 if (todos.size > 8) sb.append("\n- 외 ${todos.size - 8}개")
+                // 0.4.7: 수업, 어제 쓴 돈, 다음 공휴일
+                val cls = try { Life.todayClasses(this) } catch (_: Throwable) { emptyList() }
+                if (cls.isNotEmpty()) sb.append("\n\n## 오늘 수업\n").append(cls.joinToString("\n") { "- $it" })
+                try {
+                    val led = Life.ledger(this)
+                    if (led.isNotEmpty()) sb.append("\n\n## 가계부\n").append(Life.summary(this, "어제", today, table = false).lines().first())
+                } catch (_: Throwable) {}
+                try { Kit.holidayReply("다음 공휴일 언제야")?.let { h -> val i = h.indexOf(")."); sb.append("\n\n## 다음 공휴일\n").append(if (i > 0) h.substring(0, i + 2) else h) } } catch (_: Throwable) {}
                 endAnswer(box, sb.toString().trim())
                 quickReplies(box, listOf("할 일 보여줘", "이번 주 날씨", "오늘 일정 뭐야"))
             }
@@ -4294,6 +4333,9 @@ function runJs(id, code){ var out=[]; var log=console.log; console.log=function(
         }
         foot.addView(footRow(R.drawable.ic_check, "할 일", Todo.open(this).size.toString()) { closePanel(); todoSheet("todo") })
         foot.addView(footRow(R.drawable.ic_file, "메모", Todo.list(this, "note").size.toString()) { closePanel(); todoSheet("note") })
+        foot.addView(footRow(R.drawable.ic_file, "가계부", null) { closePanel(); input.setText("이번 달 가계부 보여줘"); onSendOrStop() })
+        foot.addView(footRow(R.drawable.ic_check, "근무 기록", if (Life.shifts(this).any { it.optLong("end") == 0L }) "출근 중" else null) { closePanel(); input.setText("이번 달 근무 기록 보여줘"); onSendOrStop() })
+        foot.addView(footRow(R.drawable.ic_bell, "시간표", Life.classes(this).size.toString()) { closePanel(); input.setText("시간표 보여줘"); onSendOrStop() })
         foot.addView(footRow(R.drawable.ic_globe, "브라우저 (로그인해 두기)", null) { closePanel(); openBrowser() })
         foot.addView(footRow(R.drawable.ic_memory, "기억", store.memoryCount().toString()) { memoryManager() })
         foot.addView(footRow(R.drawable.ic_skill, "스킬", store.skills.size.toString()) { skillManager() })
