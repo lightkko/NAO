@@ -963,7 +963,12 @@ class MainActivity : Activity() {
             if (t.isBlank()) { scrollToBottom(force = true); return }
         }
         val row = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.END or Gravity.BOTTOM }
-        row.addView(text(clock(time), 11f, SUB).apply { setPadding(0, 0, dp(6), dp(2)) })
+        row.addView(LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL; gravity = Gravity.END
+            setPadding(0, 0, dp(6), dp(2))
+            addView(text("읽음", 10.5f, BLUE, fSemi))
+            addView(text(clock(time), 11f, SUB))
+        })
         val tv = text(t, 16f * textScale, Color.WHITE, fRegular, 1.4f).apply {
             setPadding(dp(14), dp(9), dp(14), dp(10))
             background = bubbleBg(BLUE, true)
@@ -1312,6 +1317,7 @@ class MainActivity : Activity() {
         if (t.isEmpty() && image == null && pickedFile == null) return
         if (pendingRun != null) return  // 이미 기다리는 말이 있음
         sendBtn.performHapticFeedback(if (Build.VERSION.SDK_INT >= 30) HapticFeedbackConstants.CONFIRM else HapticFeedbackConstants.VIRTUAL_KEY)
+        clearChips()
         input.setText("")
         setImage(null)
         val file = pickedFile
@@ -1365,7 +1371,11 @@ class MainActivity : Activity() {
 
         // 할 일·메모, 날짜, 계산, 단위 (0.4.0: 앱이 정확하게 바로 처리)
         if (plain) {
-            Todo.handle(this, t)?.let { localReply(room, t, it, listOf("질문 받음", "할 일·메모로 판단 → 앱이 바로 처리")); refreshPanel(); return }
+            Todo.handle(this, t)?.let {
+                val b = localReply(room, t, it, listOf("질문 받음", "할 일·메모로 판단 → 앱이 바로 처리")); refreshPanel()
+                if (it.startsWith("할 일에") || it.startsWith("할 일 ")) quickReplies(b, listOf("할 일 보여줘"))
+                return
+            }
             Calc.dateReply(t)?.let { localReply(room, t, it, listOf("질문 받음", "날짜 계산 → 앱이 정확히 계산")); return }
             Calc.unitReply(t)?.let { localReply(room, t, it, listOf("질문 받음", "단위 바꾸기 → 앱이 정확히 계산")); return }
             Calc.calcReply(t)?.let { localReply(room, t, it, listOf("질문 받음", "계산식 → 앱이 정확히 계산")); return }
@@ -1439,7 +1449,7 @@ class MainActivity : Activity() {
     }
 
     /** 두뇌 없이 앱이 바로 대답하는 경우 (기억 명령 등) */
-    private fun localReply(room: Store.Room, userText: String, reply: String, steps: List<String> = emptyList()) {
+    private fun localReply(room: Store.Room, userText: String, reply: String, steps: List<String> = emptyList()): LinearLayout {
         addUserBubble(userText)
         store.addMessage(room, Store.Msg(true, userText))
         val box = newAnswerBox()
@@ -1449,6 +1459,7 @@ class MainActivity : Activity() {
         updateStatus()
         refreshButtons()
         speakIfVoice(reply)
+        return box
     }
 
     private fun flushPending() {
@@ -2500,6 +2511,29 @@ if(btn){btn.click();return 'click';}return 'none';})()""", null)
         notifyIfAway("나오가 답했어", reply)
     }
 
+    private var chipsView: View? = null
+
+    private fun clearChips() { chipsView?.let { (it.parent as? ViewGroup)?.removeView(it) }; chipsView = null }
+
+    /** 답 아래 '빠른 답장' 버튼 (메신저 느낌). 누르면 그 말을 바로 보낸다 */
+    private fun quickReplies(box: LinearLayout, items: List<String>) {
+        clearChips()
+        if (items.isEmpty()) return
+        val extra = box.findViewWithTag<LinearLayout>("extra") ?: return
+        val row = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        items.forEach { s ->
+            row.addView(text(s, 13.5f, BLUE, fSemi).apply {
+                background = rounded(CARD, 16, Color.parseColor("#BFDFFF"))
+                setPadding(dp(12), dp(7), dp(12), dp(7))
+                pressable { clearChips(); input.setText(s); onSendOrStop() }
+            }, LinearLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT).apply { rightMargin = dp(6) })
+        }
+        val sv = HorizontalScrollView(this).apply { isHorizontalScrollBarEnabled = false; addView(row) }
+        extra.addView(sv, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { topMargin = dp(8) })
+        chipsView = sv
+        scrollToBottom()
+    }
+
     /** 인터넷이 필요한 앱 일 (환율 등): 뒤에서 하고, 못 하면 두뇌에게 넘긴다 */
     private fun asyncReply(t: String, step: String, work: () -> String?) {
         val box = beginAnswer(t, step)
@@ -2553,7 +2587,10 @@ if(btn){btn.click();return 'click';}return 'none';})()""", null)
                 proc.add("지금 ${Weather.tempShort(r.temp)}, ${Weather.sky(r.code)}, 습도 ${r.humidity}%")
                 val off = Weather.dayOffset(t)
                 weatherCard(box, r)
-                if (Weather.simple(t)) endAnswer(box, Weather.sentence(r, off))
+                if (Weather.simple(t)) {
+                    endAnswer(box, Weather.sentence(r, off))
+                    quickReplies(box, if (off == 0) listOf("내일 날씨는?", "이번 주 날씨", "우산 챙겨야 돼?") else listOf("오늘 날씨는?", "이번 주 날씨"))
+                }
                 else {
                     proc.add("판단이 필요한 질문 → 두뇌에게 날씨 자료를 줌")
                     toBrainFrom(box, t, "[날씨 자료 (정확한 수치)]\n${Weather.brief(r)}\n[질문]\n$t\n위 날씨 자료만 보고 짧고 실용적으로 답해. 숫자는 자료 그대로. 이번엔 [검색]이나 [브라우저] 표시를 쓰지 마.")
@@ -2789,6 +2826,12 @@ if(btn){btn.click();return 'click';}return 'none';})()""", null)
             store.addMessage(room, Store.Msg(false, reply, steps = proc.steps.toList()))
             updateStatus(); refreshButtons(); scrollToBottom()
             speakIfVoice(reply)
+            when (act.label) {
+                "손전등" -> quickReplies(box, listOf(if (reply.contains("켰")) "손전등 꺼줘" else "손전등 켜줘"))
+                "음악" -> quickReplies(box, listOf("다음 곡", "음악 멈춰", "다시 틀어줘"))
+                "볼륨" -> quickReplies(box, listOf("소리 키워줘", "소리 줄여줘", "진동 모드로"))
+                "배터리" -> quickReplies(box, listOf("저장 공간 얼마나 남았어?"))
+            }
         }
         val confirm = act.confirm
         if (confirm == null) { go(); return }
@@ -3192,6 +3235,7 @@ function runJs(id, code){ var out=[]; var log=console.log; console.log=function(
                 sb.append("## 할 일\n").append(if (todos.isEmpty()) "남은 할 일은 없어." else todos.take(8).joinToString("\n") { "- " + it.text })
                 if (todos.size > 8) sb.append("\n- 외 ${todos.size - 8}개")
                 endAnswer(box, sb.toString().trim())
+                quickReplies(box, listOf("할 일 보여줘", "이번 주 날씨", "오늘 일정 뭐야"))
             }
         }.start()
     }
