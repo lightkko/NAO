@@ -815,6 +815,47 @@ object Kit {
         return sb.toString().trim().ifEmpty { null }
     }
 
+    // ═════════ 평균·통계, 비율로 나누기, 할인 전 가격, 부가세 ═════════
+
+    fun statsReply(t0: String): String? {
+        val t = norm(t0)
+        if (!has("평균|합계|총합|최댓값|최솟값|최대값|최소값|중간값|중앙값|표준\\s*편차|분산", t) || has("학점|평점|gpa|키|몸무게|기온|날씨|월급|연봉", t)) return null
+        val nums = Regex("(?<![\\d.])-?\\d+(?:\\.\\d+)?").findAll(t.replace(",", " ")).map { it.value.toDouble() }.toList()
+        if (nums.size < 2 || nums.size > 200) return null
+        val avg = nums.average()
+        val sorted = nums.sorted()
+        val med = if (sorted.size % 2 == 1) sorted[sorted.size / 2] else (sorted[sorted.size / 2 - 1] + sorted[sorted.size / 2]) / 2
+        val sd = Math.sqrt(nums.sumOf { (it - avg) * (it - avg) } / nums.size)
+        return "숫자 ${nums.size}개: 평균 **${n(Math.round(avg * 100) / 100.0)}** · 합계 ${n(nums.sum())} · 최대 ${n(sorted.last())} · 최소 ${n(sorted.first())} · 중간값 ${n(med)} · 표준편차 ${n(Math.round(sd * 100) / 100.0)}"
+    }
+
+    fun moneyMoreReply(t0: String): String? {
+        val t = norm(t0).replace(Regex("(\\d)\\s*(퍼센트|퍼|프로)"), "$1%")
+        // 'A를 3:2로 나누면'
+        Regex("($AMT)\\s*(?:을|를)?\\s*(\\d+(?:\\s*:\\s*\\d+)+)\\s*(?:로|으로)?\\s*(?:나누|나눠|분배)").find(t)?.let { m ->
+            val total = won(m.groupValues[1]) ?: return@let
+            val parts = m.groupValues[2].split(":").map { it.trim().toLong() }
+            val sum = parts.sum(); if (sum <= 0) return@let
+            val shares = parts.map { total * it / sum.toDouble() }
+            return "${n(total)}${if (has("원", m.groupValues[1])) "원" else ""}을 ${m.groupValues[2].replace(" ", "")}로 나누면: " + shares.mapIndexed { i, v -> "${i + 1}번 **${n(Math.round(v).toDouble())}**" }.joinToString(" · ")
+        }
+        // 할인 전 가격: '30% 할인해서 21000원이면 원래 얼마'
+        Regex("(\\d+(?:\\.\\d+)?)\\s*%\\s*(?:할인|세일|싸게)[^\\d]{0,10}?($AMT)").find(t)?.let { m ->
+            if (!has("원래|정가|원가|할인\\s*전|본래", t)) return@let
+            val p = m.groupValues[1].toDouble(); val price = won(m.groupValues[2]) ?: return@let
+            if (p <= 0 || p >= 100) return@let
+            val orig = price / (1 - p / 100)
+            return "${n(p)}% 할인해서 ${n(price)}원이면 원래 가격은 **${n(Math.round(orig).toDouble())}원**이야. (할인된 금액 ${n(Math.round(orig - price).toDouble())}원)"
+        }
+        // 부가세: '11000원 부가세', '공급가 10000원 부가세 포함하면'
+        if (has("부가세|부가\\s*가치세|vat", t)) {
+            val v = Regex(AMT).findAll(t).map { it.value.trim() }.firstOrNull { (won(it) ?: 0) >= 10 }?.let { won(it) } ?: return null
+            return if (has("별도|더하면|포함하면|붙이면|공급가", t)) "공급가 ${n(v)}원에 부가세 10% ${n(Math.round(v * 0.1).toDouble())}원을 더하면 **${n(Math.round(v * 1.1).toDouble())}원**이야."
+            else "${n(v)}원이 부가세 포함 금액이면 공급가 **${n(Math.round(v / 1.1).toDouble())}원** + 부가세 **${n((v - Math.round(v / 1.1)).toDouble())}원**이야."
+        }
+        return null
+    }
+
     // ═════════ 기념일 날짜 ('3월 1일부터 100일', '사귄 지 300일 되는 날') ═════════
 
     fun anniversaryReply(t0: String, today: LocalDate = LocalDate.now()): String? {
@@ -1016,6 +1057,8 @@ object Kit {
             { isaReply(t) } to "표준 대기 → 앱이 공식으로 계산",
             { batteryReply(t) } to "배터리 용량·반입 기준 → 앱이 계산",
             { moneyReply(t) } to "나누기·비율 → 앱이 정확히 계산",
+            { moneyMoreReply(t) } to "비율 나누기·할인 전 가격·부가세 → 앱이 정확히 계산",
+            { statsReply(t) } to "평균·통계 → 앱이 정확히 계산",
             { koreanReply(t) } to "숫자 읽기 → 앱이 바로 바꿈",
             { randomReply(t) } to "무작위 뽑기 → 앱이 공정하게 뽑음",
         )
