@@ -87,7 +87,7 @@ class NaoService : Service() {
         if (NaoBrain.state != NaoBrain.State.READY) {
             val model = java.io.File(getExternalFilesDir(null), MainActivity.MODEL_FILE)
             if (!model.exists()) { done(kind, msg, prompt, null); return }
-            NaoBrain.load(this, model.path, sys, emptyList(), "__task__", prefs.getBoolean("cpuOnly", false)) { ok ->
+            NaoBrain.load(this, model.path, sys, emptyList(), "__task__", prefs.getBoolean("cpuOnly", false), prefs.getBoolean("fastMtp", false)) { ok ->
                 if (ok) go() else done(kind, msg, prompt, null)
             }
         } else go()

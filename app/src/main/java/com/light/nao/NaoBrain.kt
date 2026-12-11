@@ -11,6 +11,9 @@ import com.google.ai.edge.litertlm.EngineConfig
 import com.google.ai.edge.litertlm.Message
 import com.google.ai.edge.litertlm.MessageCallback
 import com.google.ai.edge.litertlm.SamplerConfig
+import com.google.ai.edge.litertlm.SpeculativeDecodingConfig
+import com.google.ai.edge.litertlm.SpeculativeDecodingMode
+import com.google.ai.edge.litertlm.ThinkingConfig
 import java.util.concurrent.Executors
 
 /**
@@ -139,6 +142,8 @@ def add(a, b):
         },
         // 무작위성(온도)을 낮춰서 엉뚱한 단어가 덜 나오게 한다.
         samplerConfig = SamplerConfig(topK = 32, topP = 0.9, temperature = 0.3),
+        // 생각(추론) 글은 만들지 않는다: 폰에서 느려지고, 답에는 필요 없음
+        thinkingConfig = ThinkingConfig(enableThinking = false),
     )
 
     /** 두뇌가 감당할 만큼만 최근 대화를 잘라 준다. */
@@ -152,13 +157,19 @@ def add(a, b):
         catch (_: Throwable) { e.createConversation(newConfig(prompt, trim(history, 6))) }
 
     /** 두뇌를 깨운다. GPU로 먼저 시도하고, 안 되면 CPU로 돌린다. */
+    /** 빠른 답(MTP, 실험)으로 깨웠는지 */
+    @Volatile var fastMode: Boolean = false
+        private set
+
     fun load(context: Context, modelPath: String, prompt: String, history: List<Store.Msg>, newKey: String,
-             cpuOnly: Boolean = false, onDone: (Boolean) -> Unit) {
+             cpuOnly: Boolean = false, fast: Boolean = false, onDone: (Boolean) -> Unit) {
         if (state == State.READY) { onDone(true); return }
         synchronized(waiters) { waiters.add(onDone) }
         if (state == State.LOADING) return  // 이미 깨우는 중이면 끝날 때 같이 알려 준다
         state = State.LOADING
-        val cacheDir = java.io.File(context.filesDir, "gpu_cache").apply { mkdirs() }.path
+        // 0.4.3: 엔진 0.20.2로 바꾸면서 예전 GPU 캐시와 섞이지 않게 새 폴더
+        val cacheDir = java.io.File(context.filesDir, "gpu_cache_v20").apply { mkdirs() }.path
+        try { java.io.File(context.filesDir, "gpu_cache").deleteRecursively() } catch (_: Throwable) {}
         worker.execute {
             // (이름, 두뇌 칩, 사진 칩) 순서대로 시도: 사진까지 되는 설정 → 글만 되는 설정
             val all = listOf<Triple<String, () -> Backend, (() -> Backend)?>>(
@@ -167,9 +178,12 @@ def add(a, b):
                 Triple("CPU", { Backend.CPU() }, { Backend.CPU() }),
                 Triple("CPU", { Backend.CPU() }, null),
             )
-            val tries = if (cpuOnly) all.drop(2) else all
+            val base = if (cpuOnly) all.drop(2) else all
+            // 빠른 답(MTP): 모델 안의 '미리 짐작하는 작은 두뇌'로 여러 글자를 한 번에. 안 되면 보통으로
+            val tries = (if (fast && !cpuOnly) listOf(true to base[0]) else emptyList()) + base.map { false to it }
             var ok = false
-            for ((name, makeBackend, makeVision) in tries) {
+            for ((mtp, t3) in tries) {
+                val (name, makeBackend, makeVision) = t3
                 try {
                     val e = Engine(
                         EngineConfig(
@@ -178,11 +192,13 @@ def add(a, b):
                             visionBackend = makeVision?.invoke(),
                             maxNumTokens = 8192,
                             cacheDir = cacheDir,
+                            speculativeDecodingConfig = if (mtp) SpeculativeDecodingConfig(mode = SpeculativeDecodingMode.ADAPTIVE) else null,
                         )
                     )
                     e.initialize()
                     engine = e
                     backendName = name
+                    fastMode = mtp
                     vision = makeVision != null
                     conversation = open(e, prompt, history)
                     key = newKey
@@ -260,6 +276,7 @@ def add(a, b):
                 e.createConversation(ConversationConfig(
                     systemInstruction = Contents.of(system),
                     samplerConfig = SamplerConfig(topK = 20, topP = 0.9, temperature = 0.2),
+                    thinkingConfig = ThinkingConfig(enableThinking = false),
                 ))
             } catch (t: Throwable) { null }
             if (conv == null) { busy = false; onResult(null); return@execute }

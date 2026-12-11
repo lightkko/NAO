@@ -770,7 +770,7 @@ class MainActivity : Activity() {
         // 기다리는 말이 있으면 그 말은 빼고 들려준다 (깨어난 뒤 따로 보냄)
         val history = if (pendingRun != null) room.messages.dropLast(1) else room.messages.toList()
         NaoBrain.load(applicationContext, modelFile.path, prompt, history, keyFor(room, prompt),
-            cpuOnly = prefs.getBoolean("cpuOnly", false)) { ok ->
+            cpuOnly = prefs.getBoolean("cpuOnly", false), fast = prefs.getBoolean("fastMtp", false)) { ok ->
             prefs.edit().putBoolean("brainLoading", false).commit()
             ui.post {
                 if (isFinishing || isDestroyed) return@post
@@ -809,7 +809,7 @@ class MainActivity : Activity() {
     private fun updateStatus() {
         roomTitle.text = "나오"
         val (color, label) = when (NaoBrain.state) {
-            NaoBrain.State.READY -> GREEN to "E4B · ${NaoBrain.backendName}"
+            NaoBrain.State.READY -> GREEN to "E4B · ${NaoBrain.backendName}" + (if (NaoBrain.fastMode) " · 빠른 답" else "")
             NaoBrain.State.LOADING -> ORANGE to "깨우는 중"
             NaoBrain.State.ERROR -> RED to "두뇌 오류"
             else -> ORANGE to "준비 중"
