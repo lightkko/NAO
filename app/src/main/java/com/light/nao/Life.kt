@@ -376,6 +376,11 @@ object Life {
             save(ctx, "work", list.filter { it.getLong("id") != open.getLong("id") })
             return "방금 출근 기록을 지웠어."
         }
+        // '시급 얼마야' → 적어 둔 시급 (없으면 두뇌에게)
+        if (has("시급", t) && !has("근무|알바비|급여|월급|일했|일한|주휴|이번|지난|오늘|어제|기록|최저", t)) {
+            val wg = wage(ctx)
+            return if (wg > 0) "지금 적어 둔 시급은 **${w(wg)}**이야. 바꾸려면 '시급 10320원'처럼 말해 줘." else null
+        }
         // 보기
         if (has("근무|알바|일했|일한|시급|급여|월급|알바비|주휴", t) && has("몇\\s*시간|얼마|보여|기록|정리|합계|총|계산|알려|엑셀|표", t)) {
             if (has("최저\\s*시급|최저\\s*임금", t)) return null
@@ -710,7 +715,7 @@ object Life {
 
     // ═════════════════════ 오늘 하루 정리 ═════════════════════
 
-    fun isDaySummary(t: String) = has("하루\\s*(정리|요약|기록|어땠)|오늘\\s*(하루|기록)\\s*(정리|요약|어땠|보여|알려)|오늘\\s*뭐\\s*했(지|어|는지|더라)|오늘\\s*한\\s*(일|거)\\s*(정리|보여|알려)", t)
+    fun isDaySummary(t: String) = has("하루\\s*(정리|요약|기록)|오늘\\s*(하루|기록)\\s*(정리|요약|보여|알려)|오늘\\s*뭐\\s*했(지|는지|더라)|오늘\\s*한\\s*(일|거)\\s*(정리|보여|알려)", t)
 
     fun daySummary(ctx: Context, d: LocalDate = LocalDate.now()): String {
         val sb = StringBuilder()

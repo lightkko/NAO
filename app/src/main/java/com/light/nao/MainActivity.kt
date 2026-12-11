@@ -3939,6 +3939,12 @@ function runJs(id, code){ var out=[]; var log=console.log; console.log=function(
                 status.text = "다시 깨우는 중"
                 NaoBrain.unload { ui.post { startBrain() } }
             })
+            val autoLed = Life.autoLedgerOn(this)
+            box.addView(sheetRow("카드 결제 알림 → 가계부", if (autoLed) "켜짐 · 카드·은행 결제 알림이 오면 가계부에 자동으로 적어요" else "꺼짐 · 켜면 결제 알림의 금액·가게를 가계부에 적어요 (알림 접근 필요)", R.drawable.ic_file) {
+                Life.setAutoLedger(this, !autoLed)
+                if (!autoLed && !NotiListener.enabled(this)) toast("알림 접근도 켜 주세요 (권한 화면)")
+                d.dismiss(); settingsSheet()
+            })
             val auto = prefs.getBoolean("autoRun", true)
             box.addView(sheetRow("파이썬 코드 바로 실행", if (auto) "켜짐 · 답의 파이썬 코드를 돌려서 결과까지 보여 줘요" else "꺼짐 · '실행'을 눌러야 돌려요", R.drawable.ic_refresh) {
                 prefs.edit().putBoolean("autoRun", !auto).apply(); d.dismiss(); settingsSheet()
