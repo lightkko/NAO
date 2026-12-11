@@ -961,7 +961,7 @@ class MainActivity : Activity() {
         val ideas = listOf("오늘 날씨 어때?", "오늘 브리핑 해줘", "할 일 보여줘", "1시간 뒤에 물 마시라고 알려줘",
             "다음 공휴일 언제야?", "뉴욕 지금 몇 시야?", "점심 8000원 썼어", "이번 달 가계부 보여줘",
             "출근", "오늘 수업 뭐야?", "설날 언제야?", "짜장면 짬뽕 중에 골라줘",
-            "카톡 뭐 왔어?", "100달러는 원화로 얼마야?", "배터리 얼마나 남았어?", "예약 목록 보여줘")
+            "카톡 뭐 왔어?", "뭐 할 수 있어?", "오늘 뭐 입지?", "예약 목록 보여줘")
         val flow = android.widget.HorizontalScrollView(this).apply { isHorizontalScrollBarEnabled = false }
         val rowsBox = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(38), 0, dp(12), 0) }
         ideas.chunked(4).forEach { chunk ->
@@ -1481,6 +1481,32 @@ class MainActivity : Activity() {
         if (plain && routineCmd(room, t)) return
         // 도움말 (0.4.7): 할 수 있는 말 모음
         if (plain && Kit.isHelp(t)) { localReply(room, t, Kit.HELP, listOf("질문 받음", "도움말 → 앱이 바로 보여 줌")); return }
+        // 내 기록 내보내기 (0.4.7): 폰 안에만 있는 기록을 파일로 (백업)
+        if (plain && Router.has("기록|데이터|가계부|시간표|근무", t) && Router.has("내보내|백업|파일로\\s*(저장|만들|줘)|한\\s*파일", t) && Router.has("내|전부|모든|다\\s|전체|백업", t)) {
+            val today = java.time.LocalDate.now()
+            val md = StringBuilder("# 나오 기록 백업 (${today})\n\n")
+            try {
+                val zone = java.time.ZoneId.systemDefault()
+                fun dt(ms: Long) = java.time.Instant.ofEpochMilli(ms).atZone(zone).toLocalDateTime()
+                val led = Life.ledger(this).sortedBy { it.getLong("at") }
+                md.append("## 가계부 (${led.size}건)\n\n| 날짜 | 내용 | 분류 | 금액 |\n| --- | --- | --- | --- |\n")
+                led.forEach { md.append("| ${dt(it.getLong("at")).toLocalDate()} | ${it.getString("memo")} | ${it.getString("cat")} | ${if (it.optBoolean("inc")) "+" else ""}${Kit.n(it.getLong("amt"))} |\n") }
+                val sh = Life.shifts(this).sortedBy { it.getLong("start") }
+                md.append("\n## 근무 기록 (${sh.size}건, 시급 ${Kit.n(Life.wage(this))}원)\n\n| 날짜 | 시작 | 끝 | 쉬는 시간(분) |\n| --- | --- | --- | --- |\n")
+                sh.forEach { md.append("| ${dt(it.getLong("start")).toLocalDate()} | ${dt(it.getLong("start")).toLocalTime().withSecond(0).withNano(0)} | ${if (it.optLong("end") > 0) dt(it.optLong("end")).toLocalTime().withSecond(0).withNano(0).toString() else "출근 중"} | ${it.optLong("rest")} |\n") }
+                val cls = Life.classes(this)
+                md.append("\n## 시간표 (${cls.size}개)\n\n| 요일 | 시작 | 끝 | 수업 | 장소 |\n| --- | --- | --- | --- | --- |\n")
+                cls.forEach { c -> md.append("| ${"월화수목금토일"[(c.getLong("day") - 1).toInt()]} | ${c.getLong("start") / 60}:${"%02d".format(c.getLong("start") % 60)} | ${c.getLong("end") / 60}:${"%02d".format(c.getLong("end") % 60)} | ${c.getString("name")} | ${c.optString("place")} |\n") }
+                val dd = Life.ddays(this)
+                md.append("\n## 디데이 (${dd.size}개)\n\n| 이름 | 날짜 | 음력 | 매년 |\n| --- | --- | --- | --- |\n")
+                dd.forEach { o -> md.append("| ${o.getString("name")} | ${o.optLong("y")}-${o.optLong("m")}-${o.optLong("d")} | ${if (o.optBoolean("lunar")) "음력" else ""} | ${if (o.optBoolean("yearly")) "매년" else ""} |\n") }
+                val todo = Todo.list(this, "todo"); val notes = Todo.list(this, "note")
+                md.append("\n## 할 일 (${todo.size}개)\n\n" + todo.joinToString("\n") { "- [${if (it.done) "x" else " "}] ${it.text}" } + "\n\n## 메모 (${notes.size}개)\n\n" + notes.joinToString("\n") { "- ${it.text}" } + "\n")
+            } catch (_: Throwable) {}
+            val b = localReply(room, t, "폰 안의 기록을 한 파일로 모아서 다운로드 폴더에 저장했어. 폰을 바꾸거나 정리할 때 백업으로 써.\n\n" + md.lines().filter { it.startsWith("## ") }.joinToString("\n") { "- " + it.removePrefix("## ") }, listOf("질문 받음", "내 기록 백업 파일 만들기"))
+            saveAnswer(Router.fileFormat(t) ?: "md", md.toString(), b)
+            return
+        }
         // 오늘 하루 정리 (0.4.7): 가계부·근무·집중·습관·수업·할 일
         if (plain && Life.isWeekSummary(t) && !Router.has(Router.REPEAT, t) && !Router.has(Router.CLOCK_OR_REL, t)) {
             localReply(room, t, try { Life.weekSummary(this) } catch (_: Throwable) { "정리하다가 문제가 생겼어." }, listOf("질문 받음", "이번 주 정리 → 앱 기록으로 바로 만듦")); return

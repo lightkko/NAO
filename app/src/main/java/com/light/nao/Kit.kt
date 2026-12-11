@@ -541,7 +541,7 @@ object Kit {
             var next = b.withYear(today.year); if (next.isBefore(today)) next = next.plusYears(1)
             val left = ChronoUnit.DAYS.between(today, next)
             return "${ymd(b)}에 태어났으면 오늘 **만 ${man}살**이야." +
-                (if (left == 0L) " 오늘이 생일이야! 🎂" else " 다음 생일까지 ${left}일 남았어.") +
+                (if (left == 0L) " 오늘이 생일이야!" else " 다음 생일까지 ${left}일 남았어.") +
                 "\n(살아온 날: ${n(ChronoUnit.DAYS.between(b, today) + 1)}일째)"
         }
         val y = birthYear(t, today) ?: return null
@@ -566,16 +566,16 @@ object Kit {
 
     fun randomReply(t0: String): String? {
         val t = norm(t0)
-        if (has("동전", t) && has("던져|던지|굴려|앞면|뒷면|돌려", t)) return "🪙 동전을 던졌어… **${if (rnd.nextBoolean()) "앞면" else "뒷면"}**!"
+        if (has("동전", t) && has("던져|던지|굴려|앞면|뒷면|돌려", t)) return "동전을 던졌어… **${if (rnd.nextBoolean()) "앞면" else "뒷면"}**!"
         if (has("주사위", t) && has("굴려|던져|던지|돌려|굴리", t)) {
             val k = (Regex("(\\d+)\\s*개").find(t)?.groupValues?.get(1)?.toIntOrNull() ?: kn(Regex("(한|두|세|네|다섯)\\s*개").find(t)?.groupValues?.get(1) ?: "") ?: 1).coerceIn(1, 10)
             val v = List(k) { rnd.nextInt(6) + 1 }
-            return "🎲 " + v.joinToString(", ") { "**$it**" } + (if (k > 1) " (합 ${v.sum()})" else "")
+            return "" + v.joinToString(", ") { "**$it**" } + (if (k > 1) " (합 ${v.sum()})" else "")
         }
         if (has("로또", t) && has("번호|뽑|추천|골라|찍어|만들", t)) {
             val k = (Regex("(\\d+)\\s*(?:개|줄|게임|장)").find(t)?.groupValues?.get(1)?.toIntOrNull() ?: 1).coerceIn(1, 5)
             val lines = List(k) { (1..45).shuffled(rnd).take(6).sorted().joinToString(" ") { "%2d".format(it).trim() } }
-            return "🍀 로또 번호야 (재미로만!)\n" + lines.mapIndexed { i, l -> "${i + 1}. **$l**" }.joinToString("\n")
+            return "로또 번호야 (재미로만!)\n" + lines.mapIndexed { i, l -> "${i + 1}. **$l**" }.joinToString("\n")
         }
         if (has("비밀번호|패스워드|password", t) && has("만들어|생성|추천|뽑아|랜덤|정해|지어", t)) {
             val len = (Regex("(\\d+)\\s*(?:자리|자|글자)").find(t)?.groupValues?.get(1)?.toIntOrNull() ?: 16).coerceIn(8, 64)
@@ -585,7 +585,7 @@ object Kit {
             val chars = sets.map { it[rnd.nextInt(it.length)] }.toMutableList()
             while (chars.size < len) chars.add(all[rnd.nextInt(all.length)])
             chars.shuffle(rnd)
-            return "🔐 새 비밀번호 (${len}자리): `${chars.joinToString("")}`\n나오는 이 비밀번호를 어디에도 저장하지 않아. 쓸 거면 금고에 직접 넣어 둬."
+            return "새 비밀번호 (${len}자리): `${chars.joinToString("")}`\n나오는 이 비밀번호를 어디에도 저장하지 않아. 쓸 거면 금고에 직접 넣어 둬."
         }
         // 숫자 범위
         Regex("(\\d+)\\s*(?:부터|에서|~|-)\\s*(\\d+)\\s*(?:까지|사이)?\\s*(?:중에|중|사이에|에서)?\\s*(?:(\\d+)\\s*개)?\\s*(?:아무|랜덤|무작위|하나|숫자|뽑|골라|정해)").find(t)?.let { m ->
@@ -593,7 +593,7 @@ object Kit {
             if (b <= a || b - a > 1_000_000_000) return null
             val k = (m.groupValues[3].toIntOrNull() ?: 1).coerceIn(1, minOf(20L, b - a + 1).toInt())
             val picks = generateSequence { a + (rnd.nextDouble() * (b - a + 1)).toLong() }.distinct().take(k).toList()
-            return "🎯 ${n(a)}부터 ${n(b)}까지 중에서: " + picks.joinToString(", ") { "**${n(it)}**" }
+            return "${n(a)}부터 ${n(b)}까지 중에서: " + picks.joinToString(", ") { "**${n(it)}**" }
         }
         // 팀 나누기
         if (has("(\\d+|두|세|네|다섯)\\s*(개\\s*)?(팀|조|편)|팀\\s*(을\\s*)?(나눠|나누|짜)|조\\s*(를\\s*)?(나눠|짜)|편\\s*(을\\s*)?(나눠|갈라|먹)", t) && has("나눠|나누|짜\\s*줘|짜줘|갈라|먹어", t)) {
@@ -605,26 +605,26 @@ object Kit {
             if (names.size < 2 || k < 2 || k > names.size) return if (names.size < 2) "나눌 사람 이름을 같이 말해 줘. 예: '민찬 병규 도윤 동훈 2팀으로 나눠줘'" else null
             val sh = names.shuffled(rnd)
             val teams = List(k) { i -> sh.filterIndexed { j, _ -> j % k == i } }
-            return "👥 ${k}팀으로 나눴어!\n" + teams.mapIndexed { i, tm -> "- ${i + 1}팀: **${tm.joinToString(", ")}**" }.joinToString("\n")
+            return "${k}팀으로 나눴어!\n" + teams.mapIndexed { i, tm -> "- ${i + 1}팀: **${tm.joinToString(", ")}**" }.joinToString("\n")
         }
         // 순서 정하기
         if (has("순서|차례|순번", t) && has("정해|뽑아|섞어|랜덤|무작위", t)) {
             val body = t.replace(Regex("[:：]"), " ").replace(Regex("순서|차례|순번|정해\\s*줘|정해|뽑아\\s*줘|섞어\\s*줘|랜덤(으로)?|무작위(로)?|좀|발표|를|을"), " ")
             val names = splitItems(body).filter { it.length in 1..12 }
             if (names.size < 2) return "순서를 정할 이름을 같이 말해 줘. 예: '민찬 병규 도윤 발표 순서 정해줘'"
-            return "🔀 순서는 이렇게!\n" + names.shuffled(rnd).mapIndexed { i, s -> "${i + 1}. **$s**" }.joinToString("\n")
+            return "순서는 이렇게!\n" + names.shuffled(rnd).mapIndexed { i, s -> "${i + 1}. **$s**" }.joinToString("\n")
         }
         // 메뉴 고르기
         if (has("(아침|점심|저녁|야식|메뉴).*(골라|정해|뽑아|랜덤)|뭐\\s*먹(을지|을까).*(골라|정해|뽑아)|메뉴\\s*추천\\s*(랜덤|아무거나)", t) && !has("중에|중에서|중\\s|아니면|랑|vs", t)) {
             val pick = MENUS.shuffled(rnd).take(3)
-            return "🍽️ 오늘은 **${pick[0]}** 어때? (다른 후보: ${pick[1]}, ${pick[2]})"
+            return "오늘은 **${pick[0]}** 어때? (다른 후보: ${pick[1]}, ${pick[2]})"
         }
         // A B C 중에 골라
         Regex("(.+?)\\s*(?:중에서|중에|중|둘\\s*중|셋\\s*중)\\s*(?:하나\\s*(?:만)?\\s*)?(?:골라|뽑아|정해|선택해|찍어|랜덤)").find(t)?.let { m ->
             val items = splitItems(m.groupValues[1].replace(Regex("^(그냥|아무거나|랜덤으로|너가|네가)\\s*"), ""))
                 .filter { !Regex("^(이|그|저|셋|둘|넷|다섯|이거|저거|그거|것|거|중|이것|저것|그것|이\\s*중|여기|이\\s*셋|이\\s*둘)$").matches(it) }
             if (items.size < 2 || items.size > 20) return@let
-            return "🎯 **${items[rnd.nextInt(items.size)]}**! (후보: ${items.joinToString(", ")})"
+            return "**${items[rnd.nextInt(items.size)]}**! (후보: ${items.joinToString(", ")})"
         }
         return null
     }

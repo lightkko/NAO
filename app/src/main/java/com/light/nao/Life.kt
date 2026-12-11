@@ -152,11 +152,11 @@ object Life {
                 (if (diff > 0) "지난달보다 **${w(diff)} 더** 썼어." else if (diff < 0) "지난달보다 **${w(-diff)} 덜** 썼어. 잘하고 있어!" else "지난달이랑 똑같아.")
         }
         // 보기·합계
-        val ask = has("얼마|몇|보여|알려|정리|합계|총|내역|목록|확인|어때|표로|엑셀|분석", t) && !has(SPEND + "|" + EARN, t.replace(Regex("얼마\\s*(썼|냈|벌었|받았)"), ""))
+        val ask = has("얼마|몇|보여|알려|정리|합계|총|내역|목록|확인|어때|표로|엑셀|분석|파일|pdf|워드", t) && !has(SPEND + "|" + EARN, t.replace(Regex("얼마\\s*(썼|냈|벌었|받았)"), ""))
         val spendQ = has("얼마\\s*(썼|씀|나갔|냈)|지출|가계부|소비|돈\\s*(얼마|어디)", t)
         if ((isLedger && (ask || t.length <= 8)) || (spendQ && ask) || has("얼마\\s*(썼|씀|나갔|냈)", t)) {
             if (has("예약|알림|할\\s*일|메모", t)) return null
-            return summary(ctx, t, today, table = has("보여|내역|목록|표|엑셀|자세히|전부", t))
+            return summary(ctx, t, today, table = has("보여|내역|목록|표|엑셀|자세히|전부|파일|pdf|워드", t))
         }
         // 적기: 수입
         if (has(EARN, t) || has("^(월급|알바비|용돈|급여|상여|보너스|환급)", t)) {
@@ -525,7 +525,7 @@ object Life {
             val day = if (has("내일", t)) now.toLocalDate().plusDays(1) else now.toLocalDate()
             val cs = list.filter { it.getLong("day") == day.dayOfWeek.value.toLong() }.sortedBy { it.getLong("start") }
             val label = if (day == now.toLocalDate()) "오늘" else "내일"
-            if (cs.isEmpty()) return "${label}은 수업이 없어서 하루 종일 공강이야! 🎉"
+            if (cs.isEmpty()) return "${label}은 수업이 없어서 하루 종일 공강이야!"
             val gaps = cs.zipWithNext().mapNotNull { (x, y) -> val g = y.getLong("start") - x.getLong("end"); if (g >= 30) "${clockMin(x.getLong("end"))}~${clockMin(y.getLong("start"))} (${hm(g)})" else null }
             return if (gaps.isEmpty()) "${label}은 수업 사이에 30분 넘는 공강이 없어. 첫 수업 ${clockMin(cs.first().getLong("start"))}, 마지막 수업 ${clockMin(cs.last().getLong("end"))}에 끝나."
             else "$label 공강은 ${gaps.joinToString(", ")}이야. 마지막 수업은 ${clockMin(cs.last().getLong("end"))}에 끝나."
@@ -556,7 +556,7 @@ object Life {
             val dow = dayQ.dayOfWeek.value.toLong()
             val cs = list.filter { it.getLong("day") == dow }
             val label = if (dayQ == now.toLocalDate()) "오늘(${dayName(dow)})" else if (dayQ == now.toLocalDate().plusDays(1)) "내일(${dayName(dow)})" else md(dayQ)
-            if (cs.isEmpty()) return "${label}은 수업이 없어! 🎉"
+            if (cs.isEmpty()) return "${label}은 수업이 없어!"
             return "$label 수업 ${cs.size}개야.\n" + cs.joinToString("\n") { "- ${clockMin(it.getLong("start"))}~${clockMin(it.getLong("end"))} **${it.getString("name")}**${if (it.optString("place").isNotEmpty()) " · ${it.optString("place")}" else ""}" }
         }
         // 전체 보기
@@ -660,7 +660,7 @@ object Life {
             return "하루 $h 목표를 ${m.groupValues[1]}${unit}으로 정했어. (오늘 지금까지 ${getNum(ctx, key)}${unit})"
         }
         val goal = getNum(ctx, goalKey)
-        fun status(n: Long) = "오늘 $h **$n$unit**" + (if (goal > 0) " / 목표 $goal$unit" + (if (n >= goal) " 달성! 🎉" else " (${goal - n}$unit 남음)") else "")
+        fun status(n: Long) = "오늘 $h **$n$unit**" + (if (goal > 0) " / 목표 $goal$unit" + (if (n >= goal) " 달성!" else " (${goal - n}$unit 남음)") else "")
         // 묻기
         if (has("몇|얼마나|얼마|확인|기록\\s*보여", t)) {
             if (has("이번\\s*주|일주일", t)) {
