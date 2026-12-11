@@ -1457,6 +1457,17 @@ class MainActivity : Activity() {
             }
         }
 
+        // 글자 수 (0.4.7): 두뇌는 글자를 못 센다. 인용한 답 → '세줘: 글' → 따옴표 → 복사해 둔 글 순서로 센다
+        if (image == null && file == null && Kit.isCount(t)) {
+            var from = ""
+            val target = quote?.replace(Regex("\\*\\*|`"), "")?.also { from = "가리킨 답" } ?: Kit.countTarget(t)
+                ?: (getSystemService(CLIPBOARD_SERVICE) as ClipboardManager).primaryClip?.getItemAt(0)?.coerceToText(this)?.toString()?.takeIf { it.isNotBlank() }?.also { from = "복사해 둔 글" }
+            val reply = if (target == null) "셀 글을 같이 보내 줘. 예: '글자 수 세줘: 여기에 글'\n(글을 복사해 두고 '복사한 글 글자 수'라고 해도 돼)"
+                else (if (from.isNotEmpty()) "$from(${target.trim().take(20).replace("\n", " ")}…)의 " else "") + Kit.countText(target)
+            localReply(room, t, reply, listOf("질문 받음", "글자 수 → 앱이 정확히 셈" + if (from.isNotEmpty()) " ($from)" else ""))
+            return
+        }
+
         val plain = image == null && file == null && quote == null
         val prevShort = lastPlain
         lastPlain = if (plain) t else null
@@ -1556,6 +1567,8 @@ class MainActivity : Activity() {
                 val reply = if (r == null) "예약 ${n}번은 없어." else { Reminders.remove(this, r.id); "예약 '${r.msg}' 취소했어." }
                 localReply(room, t, reply, listOf("질문 받음", "예약 취소 → 앱이 바로 처리")); refreshPanel(); return
             }
+            // 공휴일·음력·세계 시간·시간 계산·나이·학점·더치페이·숫자 읽기·무작위 (0.4.7)
+            Kit.reply(t)?.let { (a, step) -> localReply(room, t, a, listOf("질문 받음", step)); return }
             Calc.dateReply(t)?.let { localReply(room, t, it, listOf("질문 받음", "날짜 계산 → 앱이 정확히 계산")); return }
             Calc.unitReply(t)?.let { localReply(room, t, it, listOf("질문 받음", "단위 바꾸기 → 앱이 정확히 계산")); return }
             Calc.calcReply(t)?.let { localReply(room, t, it, listOf("질문 받음", "계산식 → 앱이 정확히 계산")); return }
