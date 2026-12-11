@@ -47,9 +47,9 @@ jobs:
       - name: APK 이름 정리
         run: |
           mkdir -p out
-          P=$((GITHUB_RUN_NUMBER - 22))
-          echo "NAO_VER=0.2.$P" >> "$GITHUB_ENV"
-          cp app/build/outputs/apk/release/app-release.apk "out/NAO-0.2.$P.apk"
+          P=$((GITHUB_RUN_NUMBER - 24))
+          echo "NAO_VER=0.3.$P" >> "$GITHUB_ENV"
+          cp app/build/outputs/apk/release/app-release.apk "out/NAO-0.3.$P.apk"
           ls -la out
 
       - name: 빌드 결과 보관

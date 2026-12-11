@@ -18,7 +18,7 @@ android {
         minSdk = 31
         targetSdk = 36
         versionCode = buildNumber
-        versionName = "0.2.${(System.getenv("GITHUB_RUN_NUMBER") ?: "22").toInt() - 22}"  // 0.2.0 = 22번째 빌드부터
+        versionName = "0.3.${(System.getenv("GITHUB_RUN_NUMBER") ?: "24").toInt() - 24}"  // 0.3.0 = 24번째 빌드부터
     }
 
     // 서명 키는 저장소에 암호화된 파일(keystore/nao.jks.enc)로만 있다.

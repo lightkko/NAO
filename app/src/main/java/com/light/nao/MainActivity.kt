@@ -2499,6 +2499,8 @@ if(btn){btn.click();return 'click';}return 'none';})()""", null)
     private var runner: android.webkit.WebView? = null
     private var pyReady = false
     private var runSeq = 0
+    private var runnerLoaded = false
+    private val runQueue = mutableListOf<String>()
     private val runWait = mutableMapOf<Int, (String) -> Unit>()
 
     inner class RunBridge {
@@ -2532,10 +2534,18 @@ function runJs(id, code){ var out=[]; var log=console.log; console.log=function(
             settings.javaScriptEnabled = true
             settings.domStorageEnabled = true
             addJavascriptInterface(RunBridge(), "NaoRun")
+            webViewClient = object : android.webkit.WebViewClient() {
+                override fun onPageFinished(view: android.webkit.WebView?, url: String?) {
+                    runnerLoaded = true
+                    runQueue.forEach { view?.evaluateJavascript(it, null) }
+                    runQueue.clear()
+                }
+            }
             loadDataWithBaseURL("https://nao.local/", runnerHtml, "text/html", "utf-8", null)
         }
         frame.addView(wv, FrameLayout.LayoutParams(1, 1))
         wv.visibility = View.INVISIBLE
+        runnerLoaded = false
         runner = wv
         return wv
     }
@@ -2547,13 +2557,13 @@ function runJs(id, code){ var out=[]; var log=console.log; console.log=function(
         val id = ++runSeq
         runWait[id] = { out -> result.text = "실행 결과\n" + out.trimEnd().ifEmpty { "(출력 없음)" }.take(4000) }
         val call = (if (kind == "py") "runPy" else "runJs") + "($id, " + org.json.JSONObject.quote(code) + ")"
-        // 페이지가 다 열린 뒤에 부르도록 조금 기다린다
-        ui.postDelayed({ wv.evaluateJavascript(call, null) }, if (runSeq == 1) 600 else 0)
+        // 실행기 페이지가 다 열린 뒤에 부른다
+        if (runnerLoaded) wv.evaluateJavascript(call, null) else runQueue.add(call)
         ui.postDelayed({
             if (runWait.remove(id) != null) {
                 result.text = "실행 결과\n시간이 너무 오래 걸려서 멈췄어. (무한 반복이거나 인터넷이 느릴 수 있어)"
                 runner?.let { frame.removeView(it); it.destroy() }
-                runner = null
+                runner = null; runnerLoaded = false; pyReady = false; runQueue.clear()
             }
         }, if (kind == "py" && !pyReady) 90_000 else 20_000)
     }
@@ -3040,6 +3050,10 @@ function runJs(id, code){ var out=[]; var log=console.log; console.log=function(
         pickedImage = path
         if (path == null) { attachRow.visibility = View.GONE; attachThumb.setImageDrawable(null) }
         else {
+            pickedFile = null
+            fileChip.visibility = View.GONE
+            attachThumb.visibility = View.VISIBLE
+            attachRow.getChildAt(1)?.visibility = View.VISIBLE
             attachThumb.setImageBitmap(android.graphics.BitmapFactory.decodeFile(path, android.graphics.BitmapFactory.Options().apply { inSampleSize = 4 }))
             attachRow.visibility = View.VISIBLE
         }
