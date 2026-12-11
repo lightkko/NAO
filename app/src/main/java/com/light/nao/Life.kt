@@ -48,6 +48,10 @@ object Life {
     private fun dayOf(t: String, today: LocalDate): LocalDate {
         if (has("그저께|그제", t)) return today.minusDays(2)
         if (has("어제", t)) return today.minusDays(1)
+        Regex("(지난|저번)\\s*주?\\s*([월화수목금토일])요일").find(t)?.let { m ->
+            val dow = DayOfWeek.of("월화수목금토일".indexOf(m.groupValues[2]) + 1)
+            return today.with(TemporalAdjusters.previous(dow)).let { if (has("주", m.value) && !it.isBefore(today.with(TemporalAdjusters.previousOrSame(DayOfWeek.MONDAY)))) it.minusWeeks(1) else it }
+        }
         Regex("(\\d{1,2})\\s*월\\s*(\\d{1,2})\\s*일").find(t)?.let { m ->
             return try { LocalDate.of(today.year, m.groupValues[1].toInt(), m.groupValues[2].toInt()).let { if (it.isAfter(today)) it.minusYears(1) else it } } catch (_: Throwable) { today }
         }
@@ -184,7 +188,7 @@ object Life {
             return "가계부에 수입 **${w(v)}**(${memo.ifEmpty { "수입" }}) 적었어." + monthLine(ctx, today)
         }
         // 적기: 지출
-        val spendVerb = has(SPEND, t)
+        val spendVerb = has(SPEND, t) || Regex("[가-힣]+(값|비|요금|비용)\\s*(은|는|이|가|으로|로)?\\s*\\d").containsMatchIn(t) && !has("얼마|몇|평균|보통|비싸|싸|\\?", t)
         if (!spendVerb && !isLedger) return null
         if (has("몇|얼마|\\?|할인|%|퍼센트|환율|달러|엔화|유로|나누|명이|n빵|더치", t)) return null
         val am = Regex(Kit.AMT).findAll(t).map { it.value.trim() }.firstOrNull { (Kit.won(it) ?: 0) >= 10 } ?: return null
@@ -232,7 +236,7 @@ object Life {
         return true
     }
 
-    private fun clean(s: String, verbs: String) = s.replace(Regex("가계부\\s*(에|에다|에다가)?|$verbs|했어|해\\s*줘|적어\\s*줘|적어|기록해?\\s*줘?|넣어\\s*줘?|오늘|어제|그제|그저께|\\d{1,2}\\s*월\\s*\\d{1,2}\\s*일|에서|으로|로|을|를|에|[:：,]"), " ")
+    private fun clean(s: String, verbs: String) = s.replace(Regex("(지난|저번)\\s*주?\\s*[월화수목금토일]요일(에|날)?"), " ").replace(Regex("가계부\\s*(에|에다|에다가)?|$verbs|했어|해\\s*줘|적어\\s*줘|적어|기록해?\\s*줘?|넣어\\s*줘?|오늘|어제|그제|그저께|\\d{1,2}\\s*월\\s*\\d{1,2}\\s*일|에서|으로|로|을|를|에|[:：,]"), " ")
         .replace(Regex("\\s+"), " ").trim().trim('을', '를', '에', '로').trim().take(30)
 
     private fun monthItems(ctx: Context, today: LocalDate) = ledger(ctx).filter { ldt(it.getLong("at")).toLocalDate().let { d -> d.year == today.year && d.monthValue == today.monthValue } }.sortedWith(compareBy({ it.getLong("at") }, { it.getLong("id") }))
@@ -374,6 +378,19 @@ object Life {
             val min = shiftMin(s); val wg = wage(ctx)
             return "${md(d)} 근무를 적었어: ${Kit.clock(startAt.toLocalTime())}~${Kit.clock(endAt.toLocalTime())}, **${hm(min)}**${if (rest > 0) " (쉬는 시간 ${rest}분 뺌)" else ""}." +
                 (if (wg > 0) " 급여 **${w(Math.round(wg * min / 60.0))}**." else "")
+        }
+        // 시각 없이 시간만: '어제 5시간 일했어', '오늘 알바 4시간 반'
+        Regex("(\\d+(?:\\.\\d+)?)\\s*시간\\s*(반|(\\d+)\\s*분)?").find(t)?.let { m ->
+            if (question || has("부터|~|시급|뒤|후|전에|마다", t)) return@let
+            if (!(has("일했|일함|근무했|근무함|알바했|알바함", t) || (has("알바|근무", t) && has("했|함", t)))) return@let
+            val min = (m.groupValues[1].toDouble() * 60).toLong() + (if (m.groupValues[2] == "반") 30 else m.groupValues[3].toLongOrNull() ?: 0)
+            if (min <= 0 || min > 24 * 60) return@let
+            val d = dayOf(t, today)
+            val st = d.atTime(9, 0)
+            val s = JSONObject().put("id", nextId()).put("start", ms(st)).put("end", ms(st.plusMinutes(min))).put("rest", 0L).put("only", true)
+            list.add(s); save(ctx, "work", list)
+            val wg = wage(ctx)
+            return "${md(d)} 근무 **${hm(min)}**을 적었어 (시작·끝 시각 없이 시간만)." + (if (wg > 0) " 급여 **${w(Math.round(wg * min / 60.0))}**." else "")
         }
         // 지우기
         Regex("(?:근무|출근|알바)\\s*(?:기록)?\\s*(\\d+)\\s*번\\s*(?:지워|삭제|취소)").find(t)?.let { m ->
@@ -713,6 +730,14 @@ object Life {
 
     fun studyHandle(ctx: Context, t0: String, today: LocalDate = LocalDate.now()): String? {
         val t = norm(t0)
+        Regex("(?:공부|집중|독서|과제)\\s*(?:를|을)?\\s*(\\d+(?:\\.\\d+)?)\\s*시간\\s*(반|(\\d+)\\s*분)?\\s*(?:동안\\s*)?(?:했|함|끝)|(?:공부|집중|독서|과제)\\s*(?:를|을)?\\s*(\\d+)\\s*분\\s*(?:동안\\s*)?(?:했|함|끝)").find(t)?.let { m ->
+            if (has("\\?|몇|얼마|해야|할까", t)) return@let
+            val min = if (m.groupValues[4].isNotEmpty()) m.groupValues[4].toLong() else (m.groupValues[1].toDouble() * 60).toLong() + (if (m.groupValues[2] == "반") 30 else m.groupValues[3].toLongOrNull() ?: 0)
+            if (min <= 0 || min > 16 * 60) return@let
+            val k = "study_$today"
+            setNum(ctx, k, getNum(ctx, k) + min)
+            return "공부 ${hm(min)} 적었어. 오늘 모두 **${hm(getNum(ctx, k))}**이야. 잘했어!"
+        }
         if (!has("공부|집중", t) || !has("몇\\s*시간|얼마나|얼마|시간\\s*(알려|보여)|기록|총", t) || has("방법|잘하|팁|추천", t)) return null
         if (has("이번\\s*주|일주일", t)) {
             val days = (0L..6L).map { today.minusDays(it) }.reversed()
