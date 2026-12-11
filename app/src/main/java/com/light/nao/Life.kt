@@ -623,7 +623,7 @@ object Life {
         val t = norm(t0)
         if (!has("디데이|d-?day|기념일|생일\\s*(저장|추가|등록|기억)|(저장|추가|등록)\\s*.*생일", t)) return null
         val list = ddays(ctx)
-        val add = has("추가|저장|등록|넣어|기억|만들어|설정", t)
+        val add = has("추가|저장|등록|넣어|기억|만들어|설정", t) || (has("디데이|d-?day", t) && Regex("\\d{1,2}\\s*월\\s*\\d{1,2}\\s*일").containsMatchIn(t) && !has("며칠|언제|몇|남았|\\?|까지", t))
         if (add) {
             val dm = Regex("(음력\\s*)?(?:(\\d{4})\\s*년\\s*)?(\\d{1,2})\\s*월\\s*(\\d{1,2})\\s*일").find(t)
                 ?: return "날짜도 같이 말해 줘. 예: '디데이 추가: 일본 여행 2027년 1월 24일', '기념일 추가: 엄마 생일 음력 3월 5일'"

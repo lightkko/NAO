@@ -856,6 +856,25 @@ object Kit {
         return null
     }
 
+    // ═════════ 단가 비교 ('500ml 2000원 1L 3500원 뭐가 싸') ═════════
+
+    fun unitPriceReply(t0: String): String? {
+        val t = norm(t0)
+        if (!has("싸|저렴|이득|가성비|어느\\s*(게|거|쪽)|뭐가|비교|단가", t)) return null
+        val re = Regex("(\\d+(?:\\.\\d+)?)\\s*(ml|mL|l|L|리터|g|kg|키로|개|매|롤|장|구|입)\\s*(?:에|짜리|가|이)?\\s*(\\d[\\d,]*\\s*(?:만|천)?\\s*원?)")
+        val items = re.findAll(t).mapNotNull { m ->
+            val q = m.groupValues[1].toDouble(); val u = m.groupValues[2].lowercase(); val price = won(m.groupValues[3]) ?: return@mapNotNull null
+            val (base, dim) = when (u) { "ml" -> q to "ml"; "l", "리터" -> q * 1000 to "ml"; "g" -> q to "g"; "kg", "키로" -> q * 1000 to "g"; else -> q to "개" }
+            if (base <= 0 || price <= 0) null else Triple(m.value.trim(), dim, price / base)
+        }.toList()
+        if (items.size < 2 || items.map { it.second }.distinct().size != 1) return null
+        val dim = items[0].second
+        val per = if (dim == "개") 1.0 else 100.0
+        val best = items.minByOrNull { it.third }!!
+        return "**${best.first}**${if (batchim(best.first.replace(Regex("[^가-힣0-9]"), ""))) "이" else "가"} 제일 싸.\n" +
+            items.joinToString("\n") { "- ${it.first}: ${if (dim == "개") "1" + (Regex("(개|매|롤|장|구|입)").find(it.first)?.value ?: "개") else "100$dim"}당 ${n(Math.round(it.third * per * 10) / 10.0)}원" }
+    }
+
     // ═════════ 기념일 날짜 ('3월 1일부터 100일', '사귄 지 300일 되는 날') ═════════
 
     fun anniversaryReply(t0: String, today: LocalDate = LocalDate.now()): String? {
@@ -971,6 +990,8 @@ object Kit {
 - 다음 공휴일 언제야 · 설날 언제야 · 오늘 음력 며칠 · 뉴욕 지금 몇 시야
 - 3시간 45분 뒤 몇 시야 · 2005년생 몇 살 · 학점 계산 A+ 3학점 B0 2학점
 - 8만 7천원 3명이 나누면 · 100만원 연 3% 1년 예금 이자 · 123456789 한글로 · 글자 수 세줘: (글)
+- 80 90 100 평균 · 100만원을 3:2로 나누면 · 30% 할인해서 21000원이면 원래 얼마 · 11000원 부가세 · 500ml 2000원 1L 3500원 뭐가 싸
+- 3월 1일부터 100일 되는 날 언제야 · 해 몇 시에 져? · 7시에 일어나려면 몇 시에 자야 해
 
 ## 항공·드론
 - 청주공항 메타 알려줘 · RKSI METAR · (METAR 글 붙여 넣기) → 한국어로 풀어 줌
@@ -1059,6 +1080,7 @@ object Kit {
             { moneyReply(t) } to "나누기·비율 → 앱이 정확히 계산",
             { moneyMoreReply(t) } to "비율 나누기·할인 전 가격·부가세 → 앱이 정확히 계산",
             { statsReply(t) } to "평균·통계 → 앱이 정확히 계산",
+            { unitPriceReply(t) } to "단가 비교 → 앱이 정확히 계산",
             { koreanReply(t) } to "숫자 읽기 → 앱이 바로 바꿈",
             { randomReply(t) } to "무작위 뽑기 → 앱이 공정하게 뽑음",
         )
