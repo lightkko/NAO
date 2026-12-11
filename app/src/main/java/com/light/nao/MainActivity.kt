@@ -1340,6 +1340,8 @@ class MainActivity : Activity() {
     private val forgetCmd = Regex("^(잊어줘|잊어 줘|잊어|까먹어)[\\s:,.]+(.+)$", RegexOption.DOT_MATCHES_ALL)
     /** 나오가 답 끝에 붙이는 기억 표시: [기억+ 폴더: …] [기억~ 폴더: 예전 => 새] [기억- 폴더: …] */
     private val memTag = Regex("\\[\\s*기억\\s*([+~\\-])\\s*([^:\\]]*?)\\s*:\\s*([^\\]]+)\\]")
+    /** 사진에서 읽은 시간표·영수증 표시 (0.4.7): [시간표+ 월 09:00-10:15 정역학 공학관301] [가계부+ 12500원 맘스터치] */
+    private val lifeTag = Regex("\\[\\s*(시간표|가계부)\\s*\\+\\s*([^\\]]+)\\]")
     /** 나오가 스스로 도구를 쓰겠다는 표시: [검색: …] [브라우저: …] */
     private val toolTag = Regex("\\[\\s*(검색|브라우저)\\s*:\\s*([^\\]]+)\\]")
 
@@ -1360,6 +1362,7 @@ class MainActivity : Activity() {
 
     private fun hideTags(s: String): String {
         var t = memTag.replace(s, "")
+        t = lifeTag.replace(t, "")
         t = Regex("\\[\\s*(검색|브라우저)\\s*:[^\\]]*\\]").replace(t, "")
         // 0.4.3: 짝 없는 '[기억]', 지어낸 '[첨부 파일: …]', '[지금: …]' 따라 쓰기 지우기
         t = Regex("(?m)^\\s*\\[\\s*(기억|첨부 ?파일|지금|파일|예전 대화에서 찾은 내용|바로 앞에[^\\]]*)[^\\]]{0,80}\\]\\s*$").replace(t, "")
@@ -1367,7 +1370,7 @@ class MainActivity : Activity() {
         val open = t.lastIndexOf('[')
         if (open >= 0 && t.indexOf(']', open) < 0 && t.length - open < 40) {
             val tail = t.substring(open)
-            if (tail.length < 4 || tail.startsWith("[기") || tail.startsWith("[검") || tail.startsWith("[브")) t = t.substring(0, open)
+            if (tail.length < 4 || tail.startsWith("[기") || tail.startsWith("[검") || tail.startsWith("[브") || tail.startsWith("[시간") || tail.startsWith("[가계")) t = t.substring(0, open)
         }
         return t.trimEnd()
     }
@@ -1667,6 +1670,11 @@ class MainActivity : Activity() {
         if (toBrain.isEmpty()) toBrain = if (file != null) "이 파일 내용을 정리해 줘." else "이 사진에 대해 설명해 줘."
         if (file != null) toBrain = "[첨부 파일: ${file.name}]\n${file.text}\n\n[요청]\n$toBrain"
         if (quote != null) toBrain = "[사용자가 가리킨 나오의 앞 답]\n${quote.take(1500)}\n\n[그 답에 대한 사용자 말]\n$toBrain"
+        // 사진 → 시간표·가계부 (0.4.7): 두뇌가 표시로 쓰면 앱이 기록에 넣는다
+        if (image != null && Router.has("시간표", t) && Router.has("넣어|추가|저장|등록|입력|옮겨|만들어", t))
+            toBrain = "[요청: 사진 속 시간표의 수업을 하나도 빠짐없이 한 줄에 하나씩 [시간표+ 요일 시작-끝 과목 장소] 형식으로 써. 요일은 월화수목금토일 중 한 글자, 시각은 24시간제로 09:00처럼. 예: [시간표+ 월 09:00-10:15 정역학 공학관301]. 표시를 다 쓴 다음 몇 개를 읽었는지 한 줄로 말해.]\n" + toBrain
+        else if (image != null && Router.has("영수증|가계부|결제|계산서", t) && Router.has("넣어|적어|추가|기록|저장|정리", t))
+            toBrain = "[요청: 사진 속 영수증의 총 결제 금액과 가게 이름을 [가계부+ 금액원 가게이름] 형식으로 한 줄만 써. 예: [가계부+ 12500원 맘스터치]. 그다음 무엇을 적었는지 한 줄로 말해.]\n" + toBrain
         val shown = if (file != null) (t + "\n(파일: ${file.name})").trim() else if (quote != null) "↳ " + quote.replace(Regex("[#*`|>]"), "").replace(Regex("\\s+"), " ").trim().take(40) + "…\n" + t else t
         val format = Router.fileFormat(t)
 
@@ -1864,6 +1872,19 @@ class MainActivity : Activity() {
             val shown = noCites(hideTags(TextFilter.clean(full))).trim()
             val changed = store.applyMemoryOps(ops.take(2))
             changed.forEach { proc.add(it) }
+            // 사진에서 읽은 시간표·영수증을 앱 기록에 넣는다
+            var lifeNote = ""
+            lifeTag.findAll(full).map { it.groupValues[1] to it.groupValues[2].trim() }.toList().take(30).let { tags ->
+                var tt = 0; var led = 0
+                tags.forEach { (k, v) ->
+                    val r = try { if (k == "시간표") Life.timetableHandle(this, "시간표 추가: $v") else Life.ledgerHandle(this, "가계부 $v 썼어") } catch (_: Throwable) { null }
+                    if (r != null && r.startsWith("시간표에")) tt++
+                    if (r != null && r.startsWith("가계부에")) led++
+                }
+                if (tt > 0) { proc.add("사진 속 시간표 ${tt}개를 시간표에 넣음"); lifeNote += "\n\n시간표에 수업 ${tt}개를 넣었어. '시간표 보여줘'로 확인하고, 틀린 건 번호로 지워 줘." }
+                if (led > 0) { proc.add("영수증을 가계부에 ${led}건 적음"); lifeNote += "\n\n가계부에 ${led}건 적었어. '가계부 보여줘'로 확인해 줘." }
+                if (tt > 0 || led > 0) refreshPanel()
+            }
             proc.add("답 완성 (${(System.currentTimeMillis() - started) / 100 / 10.0}초)")
             proc.finish()
             if (shown.isEmpty() && changed.isNotEmpty()) {
@@ -1874,7 +1895,7 @@ class MainActivity : Activity() {
             } else if (shown.isEmpty()) {
                 renderAnswer(box, if (ok) "(대답이 멈췄어)" else "문제가 생겼어. 한 번 더 말해 줘.", done = true)
             } else {
-                val finalText = stripRunClaims(shown)
+                val finalText = stripRunClaims(shown) + lifeNote
                 if (finalText != shown) proc.add("코드 결과를 짐작한 문장은 뺌 (앱이 실제로 실행해서 보여 줌)")
                 renderAnswer(box, finalText, done = true, autoRun = true)
                 store.addMessage(room, Store.Msg(false, finalText, steps = proc.steps.toList()))

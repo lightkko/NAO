@@ -474,7 +474,7 @@ object Life {
         val list = classes(ctx).toMutableList()
         // 추가: '시간표 추가: 월 9시 정역학', '월수 1시부터 2시 반 3D설계 시간표에 넣어줘'
         if (has("추가|넣어|등록|저장|적어", t) && (has("시간표", t) || has("\\d\\s*시|\\d:\\d{2}", t)) && !has("할\\s*일|메모|알림|예약|일정", t)) {
-            val body = t.replace(Regex("할\\s*일"), " ").replace(Regex("시간표\\s*(에|에다|에다가)?|수업\\s*(으로)?|강의|추가해?\\s*줘?|넣어\\s*줘?|등록해?\\s*줘?|저장해?\\s*줘?|적어\\s*줘?|[:：]"), " ").trim()
+            val body = t.replace(Regex("할\\s*일"), " ").replace(Regex("시간표\\s*(에|에다|에다가)?|수업\\s*(으로)?|강의|추가해?\\s*줘?|넣어\\s*줘?|등록해?\\s*줘?|저장해?\\s*줘?|적어\\s*줘?|[:：](?!\\s*\\d{2})"), " ").trim()
             val dm = Regex("(?<![가-힣])([월화수목금토일]{1,7})(?:요일)?(?:에|엔|마다)?(?![가-힣])(?:\\s*(?:이랑|랑|하고|,|·|/)\\s*([월화수목금토일]{1,7})(?:요일)?(?:에|엔|마다)?(?![가-힣]))*").find(body) ?: return "무슨 요일 수업인지 같이 말해 줘. 예: '시간표 추가: 월수 9시부터 10시 반 정역학'"
             val days = (dm.value.replace(Regex("요일|이랑|랑|하고|마다|에|엔|[,·/\\s]"), "")).toSet().map { DAYS.indexOf(it) + 1L }.filter { it > 0 }.sorted()
             val rest = body.removeRange(dm.range)
