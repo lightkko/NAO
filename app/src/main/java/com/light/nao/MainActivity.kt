@@ -1472,6 +1472,8 @@ class MainActivity : Activity() {
         val plain = image == null && file == null && quote == null
         val prevShort = lastPlain
         lastPlain = if (plain) t else null
+        // 루틴 (0.4.7): '잘게' 한마디로 여러 일을 차례대로
+        if (plain && routineCmd(room, t)) return
         // '다시', '한 번 더' → 방금 한 폰 조작을 다시
         if (plain && lastActText != null && Router.has("^(다시|다시 ?해 ?줘?|다시 ?해 ?봐|한 ?번 ?더|재시도|다시 ?시도)[.!~]*$", t)) {
             PhoneTools.matchEarly(this, lastActText!!)?.let { handleAct(t, it); return }
@@ -1677,6 +1679,65 @@ class MainActivity : Activity() {
             return
         }
         ensureBrain(room.messages.dropLast(1)) { run() }
+    }
+
+    // ═════════════════════════ 루틴 (0.4.7) ═════════════════════════
+    // '루틴 만들어: 잘게 = 방해 금지 켜줘, 밝기 10%로, 내일 7시 알람' → '잘게'라고 하면 차례대로 한다.
+    // 단계마다 보통 말처럼 보내서, 앱이 하는 일은 앱이, 나머지는 두뇌가 한다.
+
+    private val routinePrefs get() = getSharedPreferences("nao_routines", MODE_PRIVATE)
+    private fun routineNames(): List<String> = (routinePrefs.getString("names", "") ?: "").split("\n").filter { it.isNotBlank() }
+    private fun routineSteps(n: String): List<String> = (routinePrefs.getString("r_$n", "") ?: "").split("\n").filter { it.isNotBlank() }
+    private fun routineKey(s: String) = s.replace(Regex("[\\s.!~?'\"“”‘’]"), "")
+    private val routineQueue = ArrayDeque<String>()
+
+    private fun runRoutineQueue() {
+        if (routineQueue.isEmpty()) return
+        if (NaoBrain.busy || agentRunning || pendingRun != null) { ui.postDelayed({ runRoutineQueue() }, 500); return }
+        val step = routineQueue.removeFirst()
+        input.setText(step); onSendOrStop()
+        if (routineQueue.isNotEmpty()) ui.postDelayed({ runRoutineQueue() }, 1200)
+    }
+
+    private fun routineCmd(room: Store.Room, t: String): Boolean {
+        val names = routineNames()
+        // 만들기
+        val mk = Regex("^루틴\\s*(?:만들어\\s*줘?|만들기|추가해?\\s*줘?|저장해?\\s*줘?|등록해?\\s*줘?)?\\s*[:：]?\\s*['\"“‘]?([^=:：→'\"“”‘’]{1,15}?)['\"”’]?\\s*(?:=|→|->|[:：])\\s*(.+)$", RegexOption.DOT_MATCHES_ALL).find(t.trim())
+            ?: Regex("^['\"“‘]?([^=:：→'\"“”‘’]{1,15}?)['\"”’]?\\s*루틴\\s*(?:만들어\\s*줘?|추가해?\\s*줘?|저장해?\\s*줘?)?\\s*(?:=|→|->|[:：])\\s*(.+)$", RegexOption.DOT_MATCHES_ALL).find(t.trim())
+        if (mk != null) {
+            val name = mk.groupValues[1].trim()
+            val steps = mk.groupValues[2].split(Regex("\\s*(?:,|，|\\n|;|→|->|그리고|그\\s*다음에?|다음에)\\s*")).map { it.trim().trim('.') }
+                .filter { it.isNotEmpty() && routineKey(it) != routineKey(name) && names.none { n -> routineKey(n) == routineKey(it) } }.take(10)
+            if (name.isEmpty() || steps.isEmpty()) return false
+            val all = (names.filter { routineKey(it) != routineKey(name) } + name).joinToString("\n")
+            routinePrefs.edit().putString("names", all).putString("r_$name", steps.joinToString("\n")).apply()
+            localReply(room, t, "루틴 **$name**${Calc.eun(name).let { if (it == "은") "을" else "를" }} 만들었어. '$name' 한마디면 이 순서대로 할게.\n" +
+                steps.mapIndexed { i, s -> "${i + 1}. $s" }.joinToString("\n") + "\n\n지우려면 '$name 루틴 지워'.", listOf("질문 받음", "루틴 저장 (${steps.size}단계)"))
+            return true
+        }
+        if (Router.has("루틴", t)) {
+            if (Router.has("목록|보여|뭐\\s*있|알려|확인", t) && names.none { t.contains(it) }) {
+                val reply = if (names.isEmpty()) "아직 루틴이 없어.\n예: '루틴 만들어: 잘게 = 방해 금지 켜줘, 밝기 10%로, 내일 7시 알람'"
+                    else "루틴 ${names.size}개야.\n" + names.joinToString("\n") { n -> "- **$n**: " + routineSteps(n).joinToString(" → ") }
+                localReply(room, t, reply, listOf("질문 받음", "루틴 목록")); return true
+            }
+            names.firstOrNull { t.contains(it) }?.let { n ->
+                if (Router.has("지워|삭제|없애", t)) {
+                    routinePrefs.edit().putString("names", names.filter { it != n }.joinToString("\n")).remove("r_$n").apply()
+                    localReply(room, t, "루틴 '$n'을 지웠어.", listOf("질문 받음", "루틴 지우기")); return true
+                }
+            }
+        }
+        // 실행: 이름만 말하거나 'X 루틴 실행'
+        val hit = names.firstOrNull { routineKey(it) == routineKey(t) }
+            ?: names.firstOrNull { n -> Router.has("루틴", t) && t.contains(n) && Router.has("실행|시작|해\\s*줘|돌려|켜", t) }
+            ?: return false
+        val steps = routineSteps(hit)
+        if (steps.isEmpty()) return false
+        localReply(room, t, "루틴 **$hit** 시작할게 (${steps.size}단계).\n" + steps.mapIndexed { i, s -> "${i + 1}. $s" }.joinToString("\n"), listOf("질문 받음", "루틴 '$hit' 실행"))
+        routineQueue.clear(); routineQueue.addAll(steps)
+        ui.postDelayed({ runRoutineQueue() }, 900)
+        return true
     }
 
     /** 두뇌 없이 앱이 바로 대답하는 경우 (기억 명령 등) */

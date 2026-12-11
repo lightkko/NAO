@@ -262,10 +262,93 @@ object PhoneTools {
                 catch (_: Throwable) { "카카오톡이 없거나 열 수 없어." }
             }
         }
+        // 폰 상태 한눈에 (0.4.7)
+        if (has("(폰|휴대폰|핸드폰|기기|스마트폰)\\s*(상태|점검|정보|사양)|램\\s*(얼마|몇)|메모리\\s*(얼마|몇|남)", t)) return Act("폰 상태", null) { phoneStatus(it) }
+        // 지금 나오는 노래 (알림 접근 필요)
+        if (has("(지금|이)\\s*(나오는|듣는|재생\\s*중인|틀어진)?\\s*(노래|곡|음악)\\s*(뭐|제목|누구)|무슨\\s*노래(야|지|예요)|노래\\s*제목\\s*(뭐|알려)", t) && !has("추천|찾아|가사|만들", t))
+            return Act("노래", null) { nowPlaying(it) }
+        // 설정 창 열기 (안드로이드는 앱이 와이파이·블루투스를 직접 켜고 끄는 걸 막아 둬서 창을 열어 준다)
+        if (has("와이파이|wifi|wi-fi|와파", t) && has("켜|꺼|끄|연결|설정|on|off|바꿔", t) && !has("비번|비밀번호|추천|공유기", t))
+            return Act("와이파이", null) { panel(it, Settings.Panel.ACTION_WIFI, Settings.ACTION_WIFI_SETTINGS, "와이파이") }
+        if (has("블루투스|bluetooth", t) && has("켜|꺼|끄|연결|설정|on|off", t) && !has("이어폰\\s*추천|스피커\\s*추천", t))
+            return Act("블루투스", null) { panel(it, Settings.ACTION_BLUETOOTH_SETTINGS, Settings.ACTION_WIRELESS_SETTINGS, "블루투스") }
+        if (has("모바일\\s*데이터|데이터\\s*(켜|꺼|끄)|lte|5g", t) && has("켜|꺼|끄|설정", t))
+            return Act("데이터", null) { panel(it, Settings.Panel.ACTION_INTERNET_CONNECTIVITY, Settings.ACTION_DATA_ROAMING_SETTINGS, "인터넷 연결") }
+        if (has("nfc|엔에프씨", t) && has("켜|꺼|끄|설정", t)) return Act("NFC", null) { panel(it, Settings.Panel.ACTION_NFC, Settings.ACTION_NFC_SETTINGS, "NFC") }
+        if (has("비행기\\s*모드", t)) return Act("비행기 모드", null) { panel(it, Settings.ACTION_AIRPLANE_MODE_SETTINGS, Settings.ACTION_WIRELESS_SETTINGS, "비행기 모드") }
+        if (has("핫스팟|테더링", t) && has("켜|꺼|끄|설정|열어", t)) return Act("핫스팟", null) { panel(it, "android.settings.TETHER_SETTINGS", Settings.ACTION_WIRELESS_SETTINGS, "핫스팟") }
+        if (has("(위치|gps|지피에스)\\s*(켜|꺼|끄|설정)", t)) return Act("위치 설정", null) { panel(it, Settings.ACTION_LOCATION_SOURCE_SETTINGS, Settings.ACTION_SETTINGS, "위치") }
+        if (has("절전\\s*모드|배터리\\s*세이버|저전력", t) && has("켜|꺼|끄|설정", t)) return Act("절전 모드", null) { panel(it, Settings.ACTION_BATTERY_SAVER_SETTINGS, Settings.ACTION_SETTINGS, "절전 모드") }
+        if (has("다크\\s*모드|야간\\s*모드|어두운\\s*테마", t) && has("켜|꺼|끄|설정|바꿔", t)) return Act("다크 모드", null) { panel(it, Settings.ACTION_DISPLAY_SETTINGS, Settings.ACTION_SETTINGS, "화면(다크 모드)") }
+        // 자동 회전 · 화면 꺼짐 시간 (시스템 설정 바꾸기 권한)
+        if (has("(자동\\s*)?화면\\s*회전|자동\\s*회전", t) && has("켜|꺼|끄|잠가|잠금|풀어", t)) {
+            val on = !has("꺼|끄|잠가|잠금", t) || has("잠금\\s*(풀어|해제)", t)
+            return Act("자동 회전", null) { systemSetting(it, Settings.System.ACCELEROMETER_ROTATION, if (on) 1 else 0, if (on) "자동 회전을 켰어." else "자동 회전을 껐어 (화면이 지금 방향으로 고정돼).") }
+        }
+        Regex("화면\\s*(?:자동\\s*)?(?:꺼짐|꺼지는|켜짐)\\s*(?:시간)?\\s*(?:을|를)?\\s*(\\d+)\\s*(초|분)").find(t)?.let { m ->
+            val ms = m.groupValues[1].toInt() * (if (m.groupValues[2] == "분") 60_000 else 1000)
+            if (ms < 10_000 || ms > 30 * 60_000) return@let
+            return Act("화면 꺼짐", null) { systemSetting(it, Settings.System.SCREEN_OFF_TIMEOUT, ms, "화면이 ${m.groupValues[1]}${m.groupValues[2]} 동안 안 쓰면 꺼지게 바꿨어.") }
+        }
         // 내 위치
         if (has("(내|지금|현재)\\s*(위치|어디)|여기\\s*(어디|주소)|내가\\s*어디", t) && !has("날씨|가는 ?길|맛집|근처", t))
             return Act("위치", null, arrayOf(Manifest.permission.ACCESS_COARSE_LOCATION, Manifest.permission.ACCESS_FINE_LOCATION)) { whereAmI(it) }
         return null
+    }
+
+    /** 설정 창 열기: 먼저 작은 창(패널), 안 되면 설정 화면 */
+    private fun panel(a: Activity, action: String, fallback: String, name: String): String {
+        val ok = try { a.startActivity(Intent(action)); true } catch (_: Throwable) { try { a.startActivity(Intent(fallback)); true } catch (_: Throwable) { false } }
+        return if (ok) "$name 창을 열었어. 거기서 한 번만 눌러 줘. (안드로이드는 다른 앱이 이걸 직접 켜고 끄는 걸 막아 둬서 창까지만 열 수 있어)"
+        else "$name 설정 화면을 열지 못했어."
+    }
+
+    /** 시스템 설정 값 바꾸기 ('시스템 설정 변경' 허용 필요) */
+    private fun systemSetting(a: Activity, key: String, v: Int, done: String): String {
+        if (!Settings.System.canWrite(a)) {
+            try { a.startActivity(Intent(Settings.ACTION_MANAGE_WRITE_SETTINGS, Uri.parse("package:" + a.packageName))) } catch (_: Throwable) {}
+            return "이걸 바꾸려면 '시스템 설정 변경' 허용이 필요해. 열린 화면에서 나오를 켜고 다시 말해 줘."
+        }
+        return try { Settings.System.putInt(a.contentResolver, key, v); done } catch (_: Throwable) { "이 폰에서는 바꾸지 못했어." }
+    }
+
+    /** 배터리·온도·저장 공간·메모리·켠 시간 */
+    private fun phoneStatus(a: Activity): String {
+        val bm = a.getSystemService(android.os.BatteryManager::class.java)
+        val pct = bm.getIntProperty(android.os.BatteryManager.BATTERY_PROPERTY_CAPACITY)
+        val bi = try { a.registerReceiver(null, android.content.IntentFilter(Intent.ACTION_BATTERY_CHANGED)) } catch (_: Throwable) { null }
+        val temp = (bi?.getIntExtra(android.os.BatteryManager.EXTRA_TEMPERATURE, -1) ?: -1) / 10.0
+        val st = android.os.StatFs(android.os.Environment.getDataDirectory().path)
+        val am = a.getSystemService(android.app.ActivityManager::class.java)
+        val mi = android.app.ActivityManager.MemoryInfo().also { am.getMemoryInfo(it) }
+        val upMin = android.os.SystemClock.elapsedRealtime() / 60_000
+        val up = if (upMin >= 1440) "${upMin / 1440}일 ${upMin % 1440 / 60}시간" else "${upMin / 60}시간 ${upMin % 60}분"
+        return buildString {
+            append("폰 상태야 (${android.os.Build.MODEL}, 안드로이드 ${android.os.Build.VERSION.RELEASE}).\n")
+            append("- 배터리: ${pct}%" + (if (bm.isCharging) " (충전 중)" else "") + (if (temp > 0) ", 온도 ${"%.1f".format(temp)}°C" else "") + "\n")
+            append("- 저장 공간: ${"%.0f".format(st.totalBytes / 1e9)}GB 중 ${"%.1f".format(st.availableBytes / 1e9)}GB 남음\n")
+            append("- 메모리(RAM): ${"%.1f".format(mi.totalMem / 1e9)}GB 중 ${"%.1f".format(mi.availMem / 1e9)}GB 여유\n")
+            append("- 켠 지: $up")
+            if (temp >= 40) append("\n폰이 좀 뜨거워. 잠깐 쉬게 해 주는 게 좋아.")
+            if (upMin >= 7 * 1440) append("\n일주일 넘게 안 껐네. 가끔 다시 켜 주면 빨라져.")
+        }
+    }
+
+    /** 지금 나오는 노래 (알림 접근이 켜져 있어야 볼 수 있음) */
+    private fun nowPlaying(a: Activity): String {
+        return try {
+            val msm = a.getSystemService(android.media.session.MediaSessionManager::class.java)
+            val ss = msm.getActiveSessions(android.content.ComponentName(a, NotiListener::class.java))
+            val c = ss.firstOrNull { it.playbackState?.state == android.media.session.PlaybackState.STATE_PLAYING } ?: ss.firstOrNull()
+                ?: return "지금 재생 중인 음악이 없어."
+            val md = c.metadata ?: return "재생 중인 앱은 있는데 곡 정보를 못 받았어."
+            val title = md.getString(android.media.MediaMetadata.METADATA_KEY_TITLE) ?: "제목 모름"
+            val artist = md.getString(android.media.MediaMetadata.METADATA_KEY_ARTIST) ?: md.getString(android.media.MediaMetadata.METADATA_KEY_ALBUM_ARTIST) ?: ""
+            val playing = c.playbackState?.state == android.media.session.PlaybackState.STATE_PLAYING
+            "${if (playing) "지금 나오는" else "멈춰 있는"} 노래는 **$title**" + (if (artist.isNotEmpty()) " - $artist" else "") + "야."
+        } catch (_: SecurityException) {
+            "지금 나오는 노래를 보려면 '알림 접근'을 켜 줘야 해. 설정 → 권한에서 알림 접근을 켜 줘."
+        } catch (_: Throwable) { "곡 정보를 못 받았어." }
     }
 
     /** 미디어 소리. step: 칸 수 (폰 소리 칸 15칸 기준), ±99는 최대/끄기 (0.4.3: 한 번에 너무 많이 줄여서 꺼지던 문제) */
