@@ -42,6 +42,8 @@ object Todo {
 
     /** '응'이라고 하면 할 일 (지울까? 같은 물음 뒤) */
     var pendingYes: ((Context) -> String)? = null
+    /** 마지막으로 보여 준 목록 ("note" / "todo") — '너가 지워줘' 같은 말이 무엇을 가리키는지 */
+    var lastShown: String? = null
 
     /** 앱이 바로 처리하면 대답, 아니면 null */
     fun handle(ctx: Context, t: String): String? {
@@ -69,7 +71,15 @@ object Todo {
             save(ctx, "note", list(ctx, "note").filter { it.id != hit.id })
             return "메모 '${hit.text}' 지웠어."
         }
-        if (Router.has("^(그\\s*)?(메모|노트)\\s*(다|전부|모두)?\\s*(지워|삭제|없애)|^(그거|그것|이거)\\s*(지워|삭제)", s)) {
+        if (lastShown == "todo" && Router.has("^(너가|니가|네가|그냥|그거|이거|그것)?\\s*(다\\s*)?(지워|삭제|없애)", s)) {
+            val open = list(ctx, "todo").filter { !it.done }
+            if (open.isEmpty()) return "지울 할 일이 없어."
+            if (Router.has("다\\s*(지워|삭제|없애)", s)) { pendingYes = { c -> save(c, "todo", emptyList()); "할 일을 모두 지웠어." }; return "할 일 ${open.size}개를 모두 지울까? (응 / 아니)" }
+            if (open.size == 1) { save(ctx, "todo", list(ctx, "todo").filter { it.id != open[0].id }); return "할 일 '${open[0].text}' 지웠어." }
+            return "어떤 할 일을 지울까? '○○ 지워'처럼 이름으로 말해 줘.\n\n" + open.joinToString("\n") { "- " + it.text }
+        }
+        if (Router.has("^(그\\s*)?(메모|노트)\\s*(다|전부|모두)?\\s*(지워|삭제|없애)|^(그거|그것|이거)\\s*(지워|삭제)", s) ||
+            (lastShown == "note" && Router.has("^(너가|니가|네가|그냥)?\\s*(다\\s*)?(지워|삭제|없애)", s))) {
             val notes = list(ctx, "note").sortedByDescending { it.time }
             if (notes.isEmpty()) return "지울 메모가 없어."
             if (Router.has("다|전부|모두", s)) { pendingYes = { c -> save(c, "note", emptyList()); "메모를 모두 지웠어." }; return "메모 ${notes.size}개를 모두 지울까? (응 / 아니)" }
@@ -113,6 +123,7 @@ object Todo {
         }
         if (Router.has("^(내\\s*)?(메모|노트)\\s*(목록)?\\s*(뭐|보여|알려|확인|있어)", s)) {
             val notes = list(ctx, "note")
+            lastShown = "note"
             if (notes.isEmpty()) return "아직 메모가 없어. '메모해줘: 주차 B2 34번'처럼 말해 줘."
             return "메모 ${notes.size}개야.\n\n" + notes.sortedByDescending { it.time }.take(15).mapIndexed { i, it -> "${i + 1}. " + it.text + "  (" + short(it.time) + ")" }.joinToString("\n") +
                 "\n\n지우려면 '1번 지워'처럼 말해 줘."
@@ -142,6 +153,7 @@ object Todo {
     }
 
     private fun showReply(ctx: Context): String {
+        lastShown = "todo"
         val items = list(ctx, "todo")
         val open = items.filter { !it.done }
         if (items.isEmpty()) return "할 일이 비어 있어. '할 일 추가: 우유 사기'처럼 말해 줘."

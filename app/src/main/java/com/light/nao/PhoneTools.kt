@@ -183,7 +183,7 @@ object PhoneTools {
             "저장 공간은 ${"%.0f".format(total)}GB 중에 ${"%.1f".format(free)}GB 남았어 (${"%.0f".format(free / total * 100)}% 비어 있음)."
         }
         // 소리 (볼륨, 진동, 무음)
-        if (has("볼륨|소리|음량", t) && !has("노래 ?틀|알람|모드|진동|무음|알림 ?소리|벨 ?소리|소리 ?내", t)) {
+        if (has("볼륨|소리|음량|음소거", t) && !has("노래 ?틀|알람|모드|진동|무음|알림 ?소리|벨 ?소리|소리 ?내", t)) {
             val abs = Regex("(\\d+)\\s*(%|퍼센트|퍼|프로|칸)?\\s*(으로|로)(?![가-힣])").find(t)
             val rel = Regex("(\\d+)").find(t)?.groupValues?.get(1)?.toIntOrNull()
             val unmuteWords = has("켜|다시 ?(틀|켜)|음소거 ?(풀|해제)|들리게", t) && !has("꺼|끄", t)

@@ -959,7 +959,8 @@ class MainActivity : Activity() {
         renderAnswer(hi, "$hello\n뭐든 편하게 말해 줘. 폰 조작, 일정, 날씨, 계산, 파일 정리, 조사까지 할 수 있어.")
         // 추천 말 (누르면 바로 보냄)
         val ideas = listOf("오늘 날씨 어때?", "오늘 브리핑 해줘", "할 일 보여줘", "1시간 뒤에 물 마시라고 알려줘",
-            "100달러는 원화로 얼마야?", "손전등 켜줘", "크리스마스까지 며칠 남았어?", "배터리 얼마나 남았어?")
+            "비 오면 아침에 알려줘", "카톡 뭐 왔어?", "100달러는 원화로 얼마야?", "손전등 켜줘",
+            "크리스마스까지 며칠 남았어?", "배터리 얼마나 남았어?", "소리 50%로", "예약 목록 보여줘")
         val flow = android.widget.HorizontalScrollView(this).apply { isHorizontalScrollBarEnabled = false }
         val rowsBox = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(38), 0, dp(12), 0) }
         ideas.chunked(4).forEach { chunk ->
@@ -3613,6 +3614,20 @@ function runJs(id, code){ var out=[]; var log=console.log; console.log=function(
             row("연락처", "이름으로 전화·문자", android.Manifest.permission.READ_CONTACTS)
             row("전화 걸기", "확인 후 바로 전화 (없으면 전화 앱에 번호만 넣음)", android.Manifest.permission.CALL_PHONE)
             row("위치", "지금 있는 곳 날씨, 근처 찾기, 내 위치", android.Manifest.permission.ACCESS_COARSE_LOCATION, android.Manifest.permission.ACCESS_FINE_LOCATION)
+            // 특별 권한 (설정 화면에서 켬)
+            val nm = getSystemService(android.app.NotificationManager::class.java)
+            val dndOk = nm.isNotificationPolicyAccessGranted
+            box.addView(sheetRow("방해 금지 권한" + if (dndOk) "  ✓" else "", if (dndOk) "허용됨" else "무음 모드·방해 금지 켜고 끄기", R.drawable.ic_settings) {
+                d.dismiss(); try { startActivity(Intent(android.provider.Settings.ACTION_NOTIFICATION_POLICY_ACCESS_SETTINGS)) } catch (_: Throwable) {}
+            })
+            val wsOk = android.provider.Settings.System.canWrite(this)
+            box.addView(sheetRow("시스템 설정 변경" + if (wsOk) "  ✓" else "", if (wsOk) "허용됨" else "화면 밝기 바꾸기", R.drawable.ic_settings) {
+                d.dismiss(); try { startActivity(Intent(android.provider.Settings.ACTION_MANAGE_WRITE_SETTINGS, Uri.parse("package:$packageName"))) } catch (_: Throwable) {}
+            })
+            val nlOk = NotiListener.enabled(this)
+            box.addView(sheetRow("알림 접근" + if (nlOk) "  ✓" else "", if (nlOk) "허용됨" else "받은 알림 정리 ('카톡 뭐 왔어')", R.drawable.ic_bell) {
+                d.dismiss(); try { startActivity(Intent(android.provider.Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS)) } catch (_: Throwable) {}
+            })
             if (Build.VERSION.SDK_INT >= 33) row("알림", "알림 예약, 끝나면 알림, 브리핑", android.Manifest.permission.POST_NOTIFICATIONS)
         }
     }
