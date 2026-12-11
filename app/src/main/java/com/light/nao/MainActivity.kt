@@ -1478,7 +1478,7 @@ class MainActivity : Activity() {
         val prevShort = lastPlain
         lastPlain = if (plain) t else null
         // 루틴 (0.4.7): '잘게' 한마디로 여러 일을 차례대로
-        if (plain && routineCmd(room, t)) return
+        if (plain && (try { routineCmd(room, t) } catch (_: Throwable) { false })) return
         // 도움말 (0.4.7): 할 수 있는 말 모음
         if (plain && Kit.isHelp(t)) { localReply(room, t, Kit.HELP, listOf("질문 받음", "도움말 → 앱이 바로 보여 줌")); return }
         // 내 기록 내보내기 (0.4.7): 폰 안에만 있는 기록을 파일로 (백업)
@@ -1674,8 +1674,8 @@ class MainActivity : Activity() {
                 localReply(room, t, reply, listOf("질문 받음", "카드 알림 가계부 " + if (on) "켬" else "끔")); return
             }
             // 가계부·근무 기록·시간표 (0.4.7): 앱이 폰 안에 바로 적고 계산한다
-            (Life.workHandle(this, t) ?: Life.ledgerHandle(this, t) ?: Life.timetableHandle(this, t) ?: Life.ddayHandle(this, t)
-                ?: Life.habitHandle(this, t) ?: Life.studyHandle(this, t))?.let { r ->
+            (try { Life.workHandle(this, t) ?: Life.ledgerHandle(this, t) ?: Life.timetableHandle(this, t) ?: Life.ddayHandle(this, t)
+                ?: Life.habitHandle(this, t) ?: Life.studyHandle(this, t) } catch (_: Throwable) { null })?.let { r ->
                 val b = localReply(room, t, r, listOf("질문 받음", "생활 기록(가계부·근무·시간표) → 앱이 바로 처리"))
                 Router.fileFormat(t)?.let { f -> if (r.contains("| --- |")) saveAnswer(f, r.substring(r.indexOf("|")), b) }
                 val chips = when {
@@ -1706,6 +1706,8 @@ class MainActivity : Activity() {
             Calc.dateReply(t)?.let { localReply(room, t, it, listOf("질문 받음", "날짜 계산 → 앱이 정확히 계산")); return }
             Calc.unitReply(t)?.let { localReply(room, t, it, listOf("질문 받음", "단위 바꾸기 → 앱이 정확히 계산")); return }
             Calc.calcReply(t)?.let { localReply(room, t, it, listOf("질문 받음", "계산식 → 앱이 정확히 계산")); return }
+            // 항공 기상 METAR (0.4.7): '청주공항 메타', 'RKSI METAR', METAR 글 붙여 넣기 → 한국어로 풀기
+            if (Aviation.isMetar(t) && !Router.has(Router.REPEAT, t)) { asyncReply(t, "항공 기상(METAR) → 받아서 한국어로 풀기") { Aviation.reply(t) }; return }
             if (Weather.isWeather(t) && !Router.has(Router.REPEAT, t)) { weatherReply(t); return }
             if (Calc.isCurrency(t)) { asyncReply(t, "환율 → 기준 환율 받아서 계산") { Calc.currencyReply(t) }; return }
         }
@@ -3036,7 +3038,11 @@ if(btn){btn.click();return 'click';}return 'none';})()""", null)
                 proc.add("지금 ${Weather.tempShort(r.temp)}, ${Weather.sky(r.code)}, 습도 ${r.humidity}%")
                 val off = Weather.dayOffset(t)
                 weatherCard(box, r)
-                if (Weather.isOutfit(t)) {
+                if (Weather.isDrone(t)) {
+                    endAnswer(box, Weather.droneAdvice(r))
+                    quickReplies(box, listOf("청주공항 메타 알려줘", "내일 날씨는?"))
+                }
+                else if (Weather.isOutfit(t)) {
                     endAnswer(box, Weather.outfit(r, if (off < 0) 0 else off))
                     quickReplies(box, listOf("우산 챙겨야 돼?", "내일 뭐 입지?"))
                 }

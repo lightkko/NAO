@@ -71,6 +71,8 @@ object Weather {
         if (Router.has("코드|파이썬|만들어|짜 ?줘|번역|역사|원리|왜 생기|뜻|소설|시 ?써|노래", t)) return false
         if (Router.has("날씨|기온|몇 ?도야|미세먼지|일기 ?예보|강수 ?확률|체감 ?온도|습도", t)) return true
         if (Router.has("우산", t) && Router.has("챙|필요|가져|써야|들고|있어야", t)) return true
+        // 0.4.7: 드론 날려도 되는지
+        if (Router.has("드론", t) && Router.has("날려|날리|비행|띄워|띄우|날씨|바람|괜찮|돼", t) && !Router.has("추천|가격|사|자격증|시험|법|규정|만들", t)) return true
         // 0.4.7: 옷차림 ('오늘 뭐 입지', '내일 패딩 입어야 돼?')
         if (Router.has("(뭐|무슨\\s*옷|옷|뭘)\\s*(을\\s*|를\\s*)?(입|입을까|입지|입어)|옷차림|겉옷|외투\\s*(입|필요|챙)|패딩\\s*(입|필요|각)|반팔\\s*(입|돼)|코트\\s*(입|필요)", t) &&
             !Router.has("쇼핑|사\\s*줘|추천\\s*브랜드|가격|사이즈", t)) return true
@@ -284,6 +286,35 @@ object Weather {
     }
 
     /** 단순히 날씨를 묻는 말이면 앱이 바로 답한다. 우산·옷·외출처럼 판단이 필요하면 두뇌에게 */
+    fun isDrone(t: String) = Router.has("드론", t)
+
+    /** 드론 날리기 좋은지 (바람·비·기온·해 지는 시각) — 무인항공기 공부하는 사용자용 */
+    fun droneAdvice(r: Report): String = buildString {
+        val w = r.wind
+        val wet = r.precip > 0 || isWet(r.code) || isSnow(r.code)
+        val verdict = when {
+            wet -> "비나 눈이 와서 **날리면 안 돼**."
+            w >= 8 -> "바람이 ${"%.1f".format(w)}m/s로 세서 **날리지 않는 게 좋아**."
+            w >= 5 -> "바람이 ${"%.1f".format(w)}m/s라 **조심해서** 낮게 날려. 작은 드론은 밀릴 수 있어."
+            else -> "바람이 ${"%.1f".format(w)}m/s로 약해서 **날리기 좋아**."
+        }
+        append("${r.place.name} 지금 ${tempShort(r.temp)}, ${sky(r.code)}. $verdict")
+        if (r.temp <= 0) append("\n- 영하라 배터리가 빨리 닳아. 배터리를 따뜻하게 갖고 있다가 끼우고, 평소보다 일찍 내려.")
+        else if (r.temp >= 33) append("\n- 너무 더워서 배터리·모터가 뜨거워질 수 있어. 짧게 날려.")
+        if (r.humidity >= 90 && !wet) append("\n- 습도가 ${r.humidity}%라 렌즈에 김이 서릴 수 있어.")
+        r.days.firstOrNull()?.sunset?.let { ss ->
+            try {
+                val sunset = java.time.LocalDateTime.parse(ss)
+                val now = java.time.LocalDateTime.now()
+                if (now.isAfter(sunset)) append("\n- 해가 졌어 (${hourMin(sunset)}). 해 진 뒤 비행은 따로 승인이 필요해.")
+                else append("\n- 해 지는 시각 ${hourMin(sunset)}까지 날릴 수 있어.")
+            } catch (_: Throwable) {}
+        }
+        append("\n- 비행 금지·제한 구역(공항 근처, 서울 도심 등)은 'Ready to Fly' 앱이나 드론 원스톱에서 꼭 확인해.")
+    }
+
+    private fun hourMin(t: java.time.LocalDateTime) = (if (t.hour < 12) "오전 " else "오후 ") + (if (t.hour % 12 == 0) 12 else t.hour % 12) + ":" + "%02d".format(t.minute)
+
     fun isOutfit(t: String) = Router.has("입|옷|외투|패딩|겉옷|코트|반팔", t) && !Router.has("우산", t)
 
     /** 기온별 옷차림 (최저·최고의 가운데 값 기준) */
