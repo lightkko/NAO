@@ -1376,6 +1376,8 @@ class MainActivity : Activity() {
     private val agentInbox = mutableListOf<String>()
     /** 바로 전에 두뇌로 간 짧은 말 (이어 말하기용) */
     private var lastPlain: String? = null
+    /** 마지막 무작위 뽑기 말 ('다시 뽑아줘'용) */
+    private var lastRandom: String? = null
     /** 마지막 폰 조작 말 ('다시' 하면 한 번 더) */
     private var lastActText: String? = null
     /** 지금 이야기하는 주제 (할 일 등) — 두뇌로 간 말이 있어도 10분은 기억 */
@@ -1474,6 +1476,19 @@ class MainActivity : Activity() {
         lastPlain = if (plain) t else null
         // 루틴 (0.4.7): '잘게' 한마디로 여러 일을 차례대로
         if (plain && routineCmd(room, t)) return
+        // 도움말 (0.4.7): 할 수 있는 말 모음
+        if (plain && Kit.isHelp(t)) { localReply(room, t, Kit.HELP, listOf("질문 받음", "도움말 → 앱이 바로 보여 줌")); return }
+        // 오늘 하루 정리 (0.4.7): 가계부·근무·집중·습관·수업·할 일
+        if (plain && Life.isDaySummary(t)) {
+            val life = try { Life.daySummary(this) } catch (_: Throwable) { "" }
+            val open = Todo.open(this)
+            val today = java.time.LocalDate.now()
+            val body = StringBuilder("${today.monthValue}월 ${today.dayOfMonth}일 하루 정리야.\n")
+            if (life.isNotEmpty()) body.append(life).append("\n")
+            body.append("- 남은 할 일: " + (if (open.isEmpty()) "없음" else "${open.size}개 (" + open.take(4).joinToString(", ") { it.text } + (if (open.size > 4) " 등" else "") + ")"))
+            if (life.isEmpty()) body.append("\n\n오늘은 아직 기록한 게 없어. '점심 8000원 썼어', '출근', '물 한 잔 마셨어', '집중 모드'처럼 말하면 하루가 쌓여.")
+            localReply(room, t, body.toString(), listOf("질문 받음", "하루 정리 → 앱 기록으로 바로 만듦")); return
+        }
         // '다시', '한 번 더' → 방금 한 폰 조작을 다시
         if (plain && lastActText != null && Router.has("^(다시|다시 ?해 ?줘?|다시 ?해 ?봐|한 ?번 ?더|재시도|다시 ?시도)[.!~]*$", t)) {
             PhoneTools.matchEarly(this, lastActText!!)?.let { handleAct(t, it); return }
@@ -1599,10 +1614,31 @@ class MainActivity : Activity() {
                 ?: Life.habitHandle(this, t) ?: Life.studyHandle(this, t))?.let { r ->
                 val b = localReply(room, t, r, listOf("질문 받음", "생활 기록(가계부·근무·시간표) → 앱이 바로 처리"))
                 Router.fileFormat(t)?.let { f -> if (r.contains("| --- |")) saveAnswer(f, r.substring(r.indexOf("|")), b) }
+                val chips = when {
+                    r.startsWith("가계부에") -> listOf("오늘 얼마 썼어", "방금 거 지워", "이번 달 가계부 보여줘")
+                    r.startsWith("출근 기록") -> listOf("퇴근")
+                    r.startsWith("퇴근 기록") -> listOf("이번 달 근무 기록 보여줘", "오늘 하루 정리해줘")
+                    r.startsWith("시간표에") -> listOf("시간표 보여줘", "수업 알림 켜줘")
+                    r.startsWith("디데이에") -> listOf("디데이 보여줘")
+                    r.startsWith("기록했어!") -> listOf("오늘 하루 정리해줘")
+                    else -> emptyList()
+                }
+                if (chips.isNotEmpty()) quickReplies(b, chips)
                 refreshPanel(); return
             }
             // 공휴일·음력·세계 시간·시간 계산·나이·학점·더치페이·숫자 읽기·무작위 (0.4.7)
-            Kit.reply(t)?.let { (a, step) -> localReply(room, t, a, listOf("질문 받음", step)); return }
+            Kit.reply(t)?.let { (a, step) ->
+                val b = localReply(room, t, a, listOf("질문 받음", step))
+                when {
+                    step.startsWith("공휴일") -> quickReplies(b, listOf("다음 연휴 언제야", "올해 공휴일 보여줘", "오늘 음력 며칠이야"))
+                    step.startsWith("무작위") -> quickReplies(b, listOf("다시 뽑아줘"))
+                }
+                if (step.startsWith("무작위")) lastRandom = t
+                return
+            }
+            if (lastRandom != null && Router.has("^(다시|다시\\s*(뽑아|해|골라|던져|굴려)\\s*줘?|한\\s*번\\s*더)[.!~]*$", t.trim())) {
+                Kit.randomReply(lastRandom!!)?.let { a -> val b = localReply(room, t, a, listOf("질문 받음", "무작위 다시 뽑기")); quickReplies(b, listOf("다시 뽑아줘")); return }
+            }
             Calc.dateReply(t)?.let { localReply(room, t, it, listOf("질문 받음", "날짜 계산 → 앱이 정확히 계산")); return }
             Calc.unitReply(t)?.let { localReply(room, t, it, listOf("질문 받음", "단위 바꾸기 → 앱이 정확히 계산")); return }
             Calc.calcReply(t)?.let { localReply(room, t, it, listOf("질문 받음", "계산식 → 앱이 정확히 계산")); return }
@@ -4404,6 +4440,7 @@ function runJs(id, code){ var out=[]; var log=console.log; console.log=function(
         foot.addView(footRow(R.drawable.ic_skill, "스킬", store.skills.size.toString()) { skillManager() })
         foot.addView(footRow(R.drawable.ic_bell, "알림 예약", Reminders.all(this).count { it.at > System.currentTimeMillis() }.toString()) { closePanel(); reminderSheet() })
         foot.addView(footRow(R.drawable.ic_export, "모든 대화 파일로 저장", null) { saveFile("나오-전체대화.md", REQ_SAVE_ALL) })
+        foot.addView(footRow(R.drawable.ic_skill, "도움말 (할 수 있는 말)", null) { closePanel(); input.setText("도움말"); onSendOrStop() })
         foot.addView(footRow(R.drawable.ic_settings, "설정", null) { closePanel(); settingsSheet() })
         foot.addView(text("대화를 길게 누르면 이름 바꾸기, 내보내기, 지우기", 11f, SUB).apply { setPadding(dp(12), dp(6), dp(12), 0) })
         side.addView(foot)

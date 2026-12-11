@@ -634,6 +634,29 @@ object Life {
             "\n'집중 모드 50분'처럼 말하면 방해 금지 켜고 타이머를 맞춰 줄게."
     }
 
+    // ═════════════════════ 오늘 하루 정리 ═════════════════════
+
+    fun isDaySummary(t: String) = has("하루\\s*(정리|요약|기록|어땠)|오늘\\s*(하루|기록)\\s*(정리|요약|어땠|보여|알려)|오늘\\s*뭐\\s*했(지|어|는지|더라)|오늘\\s*한\\s*(일|거)\\s*(정리|보여|알려)", t)
+
+    fun daySummary(ctx: Context, d: LocalDate = LocalDate.now()): String {
+        val sb = StringBuilder()
+        val led = ledger(ctx).filter { ldt(it.getLong("at")).toLocalDate() == d }
+        val out = led.filter { !it.optBoolean("inc") }; val inc = led.filter { it.optBoolean("inc") }
+        if (led.isNotEmpty()) sb.append("- 가계부: 지출 ${w(out.sumOf { it.getLong("amt") })} (${out.size}건)" + (if (inc.isNotEmpty()) ", 수입 ${w(inc.sumOf { it.getLong("amt") })}" else "") +
+            (if (out.isNotEmpty()) " · " + out.joinToString(", ") { it.getString("memo") }.take(60) else "") + "\n")
+        val sh = shifts(ctx).filter { ldt(it.getLong("start")).toLocalDate() == d }
+        sh.filter { it.optLong("end") > 0 }.takeIf { it.isNotEmpty() }?.let { done ->
+            val min = done.sumOf { shiftMin(it) }; val wg = wage(ctx)
+            sb.append("- 근무: ${hm(min)}" + (if (wg > 0) " (급여 ${w(Math.round(wg * min / 60.0))})" else "") + "\n")
+        }
+        sh.firstOrNull { it.optLong("end") == 0L }?.let { sb.append("- 근무: 지금 출근 중 (${Kit.clock(ldt(it.getLong("start")).toLocalTime())}부터)\n") }
+        val st = studyToday(ctx, d); if (st > 0) sb.append("- 집중(공부): ${hm(st)}\n")
+        val hb = HABITS.entries.mapNotNull { (h, u) -> getNum(ctx, "habit_${h}_$d").takeIf { it > 0 }?.let { "$h $it$u" } }
+        if (hb.isNotEmpty()) sb.append("- 습관: ${hb.joinToString(", ")}\n")
+        val cls = todayClasses(ctx, d); if (cls.isNotEmpty()) sb.append("- 수업: ${cls.joinToString(", ")}\n")
+        return sb.toString().trimEnd()
+    }
+
     /** 브리핑용: 오늘 수업 한 줄들 */
     fun todayClasses(ctx: Context, d: LocalDate = LocalDate.now()): List<String> =
         classes(ctx).filter { it.getLong("day") == d.dayOfWeek.value.toLong() }.map { "${clockMin(it.getLong("start"))} ${it.getString("name")}" + if (it.optString("place").isNotEmpty()) " (${it.optString("place")})" else "" }

@@ -708,6 +708,115 @@ object Kit {
         return null
     }
 
+    // ═════════ 진법 · 몇 주차 ═════════
+
+    fun baseReply(t0: String): String? {
+        val t = norm(t0)
+        if (!has("진수|진법|binary|hex|0x|0b", t)) return null
+        val target = Regex("(2|8|10|16)\\s*진수\\s*(?:로|으로)").find(t)?.groupValues?.get(1)?.toInt()
+            ?: if (has("이진수로|이진법으로", t)) 2 else if (has("십육진수로|16진법으로", t)) 16 else if (has("십진수로|10진법으로", t)) 10 else null
+        val src = Regex("0x([0-9a-fA-F]+)").find(t)?.let { it.groupValues[1] to 16 }
+            ?: Regex("0b([01]+)").find(t)?.let { it.groupValues[1] to 2 }
+            ?: Regex("(?:(2|8|16)\\s*진수|이진수|십육진수)\\s*([0-9a-fA-F]+)").find(t)?.let { m -> m.groupValues[2] to (m.groupValues[1].toIntOrNull() ?: if (has("이진수", m.value)) 2 else 16) }
+            ?: Regex("([0-9a-fA-F]+)\\s*(?:을|를|은|는)?\\s*(2|8|16)\\s*진수(?:에서|를|을)\\s*").find(t)?.let { m -> m.groupValues[1] to m.groupValues[2].toInt() }
+            ?: Regex("(\\d+)").find(t)?.let { it.groupValues[1] to 10 }
+            ?: return null
+        val v = try { java.lang.Long.parseLong(src.first, src.second) } catch (_: Throwable) { return null }
+        if (v < 0) return null
+        val to = target ?: if (src.second == 10) 2 else 10
+        if (to == src.second) return null
+        val out = java.lang.Long.toString(v, to).uppercase()
+        val name = mapOf(2 to "2진수", 8 to "8진수", 10 to "10진수", 16 to "16진수")
+        val all = "2진수 ${java.lang.Long.toBinaryString(v)} · 8진수 ${java.lang.Long.toOctalString(v)} · 10진수 $v · 16진수 ${java.lang.Long.toHexString(v).uppercase()}"
+        return "${name[src.second]} ${src.first.uppercase()}${eun(src.first)} ${name[to]}로 **$out**${iya(out)}.\n($all)"
+    }
+
+    fun weekReply(t0: String, today: LocalDate = LocalDate.now()): String? {
+        val t = norm(t0)
+        if (has("몇\\s*주\\s*차|몇\\s*번째\\s*주|몇\\s*주째", t) && !has("임신|아기|개월", t)) {
+            val wk = today.get(java.time.temporal.IsoFields.WEEK_OF_WEEK_BASED_YEAR)
+            val wm = (today.dayOfMonth + today.withDayOfMonth(1).dayOfWeek.value - 2) / 7 + 1
+            return "오늘(${ymd(today)})은 올해 **${wk}주차**야. (${today.monthValue}월 ${wm}번째 주)"
+        }
+        if (has("올해\\s*(며칠|몇\\s*일)\\s*(지났|째|남았)|올해\\s*몇\\s*%|올해\\s*얼마나\\s*(지났|남았)", t)) {
+            val doy = today.dayOfYear; val len = today.lengthOfYear()
+            return "오늘은 올해 **${doy}일째**야. 올해는 ${len - doy}일 남았어 (${n(Math.round(doy * 1000.0 / len) / 10.0)}% 지남)."
+        }
+        return null
+    }
+
+    // ═════════ 이자 (예금·적금) ═════════
+
+    fun interestReply(t0: String): String? {
+        val t = norm(t0).replace(Regex("(\\d)\\s*(퍼센트|퍼|프로)"), "$1%")
+        if (!has("이자|예금|적금|금리|이율", t) || has("대출|코드|파이썬", t)) return null
+        val rate = Regex("(\\d+(?:\\.\\d+)?)\\s*%").find(t)?.groupValues?.get(1)?.toDoubleOrNull() ?: return null
+        if (rate <= 0 || rate > 50) return null
+        val months = Regex("(\\d+)\\s*(?:개월|달)").find(t)?.groupValues?.get(1)?.toIntOrNull()
+            ?: Regex("(\\d+)\\s*년").find(t)?.groupValues?.get(1)?.toIntOrNull()?.times(12) ?: 12
+        if (months !in 1..600) return null
+        val amt = Regex(AMT).findAll(t.replace(Regex("\\d+(?:\\.\\d+)?\\s*%|\\d+\\s*(?:개월|달|년)"), " ")).map { it.value.trim() }
+            .firstOrNull { has("원|만|천|억", it) && (won(it) ?: 0) >= 1000 }?.let { won(it) } ?: return null
+        val r = rate / 100
+        val tax = 0.154
+        val sb = StringBuilder()
+        if (has("적금", t)) {
+            val principal = amt * months
+            val interest = if (has("복리", t)) (1..months).sumOf { k -> amt * (Math.pow(1 + r / 12, (months - k + 1).toDouble()) - 1) } else amt * r / 12 * months * (months + 1) / 2.0
+            val after = interest * (1 - tax)
+            sb.append("매달 ${n(amt)}원씩 ${months}개월, 연 ${n(rate)}% ${if (has("복리", t)) "월복리" else "단리"} 적금이면\n")
+            sb.append("- 넣은 돈: ${n(principal)}원\n- 이자(세전): ${n(Math.round(interest))}원\n- 세금 15.4% 빼면: ${n(Math.round(after))}원\n")
+            sb.append("- 만기에 받는 돈: **${n(Math.round(principal + after))}원**")
+        } else {
+            val interest = if (has("복리", t)) amt * (Math.pow(1 + r / 12, months.toDouble()) - 1) else amt * r * months / 12.0
+            val after = interest * (1 - tax)
+            sb.append("${n(amt)}원을 연 ${n(rate)}%로 ${months}개월 ${if (has("복리", t)) "월복리" else "단리"} 예금하면\n")
+            sb.append("- 이자(세전): ${n(Math.round(interest))}원\n- 세금 15.4% 빼면: ${n(Math.round(after))}원\n")
+            sb.append("- 만기에 받는 돈: **${n(Math.round(amt + after))}원**")
+        }
+        sb.append("\n(일반 과세 기준이고, 은행 상품마다 계산법이 조금 달라)")
+        return sb.toString()
+    }
+
+    // ═════════ 도움말 ═════════
+
+    const val HELP = """나오가 할 수 있는 것들이야. 그대로 따라 말해 봐.
+
+## 폰 조작
+- 손전등 켜줘 · 소리 50%로 · 밝기 30%로 · 방해 금지 켜줘 · 진동 모드
+- 5분 타이머 · 내일 7시 알람 · 엄마한테 전화해줘 · 카톡 켜줘
+- 와이파이 켜줘 · 자동 회전 꺼줘 · 화면 꺼짐 시간 5분 · 폰 상태 알려줘 · 지금 나오는 노래 뭐야
+
+## 알림·일정
+- 1시간 뒤에 물 마시라고 알려줘 · 비 오면 아침에 알려줘 · 예약 목록 보여줘 · 오늘 일정 뭐야 · 오늘 브리핑 해줘
+
+## 할 일·메모·디데이
+- 할 일 추가: 과제 제출 · 메모해줘: 주차 B2 34번
+- 디데이 추가: 일본 여행 2027년 1월 24일 · 기념일 추가: 엄마 생일 음력 3월 5일 · 디데이 보여줘
+
+## 생활 기록
+- 가계부: 점심 8000원 썼어 · 이번 달 가계부 보여줘 · 한 달 예산 50만원 · 가계부 엑셀로
+- 근무: 출근 · 퇴근 · 시급 10320원 · 9시부터 6시까지 일했어 · 이번 달 근무 기록
+- 시간표: 시간표 추가: 월수 9시 정역학 · 다음 수업 뭐야 · 수업 알림 켜줘
+- 습관·공부: 물 한 잔 마셨어 · 물 목표 8잔 · 집중 모드 50분 · 집중 끝 · 오늘 하루 정리해줘
+
+## 계산·날짜
+- 12만 곱하기 3 · 3만원의 15퍼 · 30평은 몇 제곱미터 · 100달러는 원화로
+- 다음 공휴일 언제야 · 설날 언제야 · 오늘 음력 며칠 · 뉴욕 지금 몇 시야
+- 3시간 45분 뒤 몇 시야 · 2005년생 몇 살 · 학점 계산 A+ 3학점 B0 2학점
+- 8만 7천원 3명이 나누면 · 100만원 연 3% 1년 예금 이자 · 123456789 한글로 · 글자 수 세줘: (글)
+
+## 뽑기
+- 동전 던져 · 주사위 굴려 · 짜장면 짬뽕 중에 골라줘 · 민찬 병규 도윤 동훈 2팀으로 나눠줘 · 로또 번호
+
+## 루틴
+- 루틴 만들어: 잘게 = 방해 금지 켜줘, 밝기 10%로, 내일 7시 알람 → 그다음부터 '잘게' 한마디면 끝
+
+## 그 밖에 (나오 두뇌)
+- 요약·번역·글쓰기·코드 짜기(실행 결과도 보여 줌)·사진 설명·웹 검색·브라우저로 사이트 일 하기"""
+
+    fun isHelp(t: String) = has("^(너\\s*|나오\\s*)?(는\\s*)?(뭐|무엇|뭘)\\s*(할\\s*수\\s*있|할\\s*줄\\s*알|해\\s*줄\\s*수\\s*있)|^(도움말|사용법|명령어|기능\\s*(목록|알려|뭐|보여))|할\\s*수\\s*있는\\s*(거|것|기능|일)\\s*(뭐|알려|보여|다)|^나오\\s*(기능|사용법)", t.trim())
+
     // ═════════ 학점 ═════════
 
     private val GRADE = mapOf("A+" to 4.5, "A0" to 4.0, "A" to 4.0, "B+" to 3.5, "B0" to 3.0, "B" to 3.0, "C+" to 2.5, "C0" to 2.0, "C" to 2.0,
@@ -767,6 +876,9 @@ object Kit {
             { ageReply(t) } to "나이·띠·별자리 → 앱이 정확히 계산",
             { gpaReply(t) } to "학점 평균 → 앱이 정확히 계산",
             { mathReply(t) } to "합·팩토리얼·신발 사이즈 → 앱이 정확히 계산",
+            { interestReply(t) } to "예금·적금 이자 → 앱이 정확히 계산",
+            { baseReply(t) } to "진법 바꾸기 → 앱이 정확히 계산",
+            { weekReply(t) } to "몇 주차 → 앱이 달력으로 계산",
             { moneyReply(t) } to "나누기·비율 → 앱이 정확히 계산",
             { koreanReply(t) } to "숫자 읽기 → 앱이 바로 바꿈",
             { randomReply(t) } to "무작위 뽑기 → 앱이 공정하게 뽑음",
