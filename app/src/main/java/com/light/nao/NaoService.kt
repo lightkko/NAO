@@ -26,12 +26,22 @@ class NaoService : Service() {
             stopSelf()
             return START_NOT_STICKY
         }
+        if (intent?.action == ACTION_TASK) {
+            showNotification()
+            runTask(intent.getStringExtra("kind") ?: "task", intent.getStringExtra("prompt") ?: "", intent.getStringExtra("msg") ?: "", 0)
+            return START_NOT_STICKY
+        }
         if (intent?.action == ACTION_STOP) {
             NaoBrain.unload {}
             stopForeground(STOP_FOREGROUND_REMOVE)
             stopSelf()
             return START_NOT_STICKY
         }
+        showNotification()
+        return START_NOT_STICKY
+    }
+
+    private fun showNotification() {
         val nm = getSystemService(NotificationManager::class.java)
         nm.createNotificationChannel(NotificationChannel(CHANNEL, "나오 대기", NotificationManager.IMPORTANCE_LOW).apply {
             description = "앱을 나가도 나오가 꺼지지 않게 해 주는 알림"
@@ -56,7 +66,73 @@ class NaoService : Service() {
             .build()
         if (Build.VERSION.SDK_INT >= 34) startForeground(ID, n, ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE)
         else startForeground(ID, n)
-        return START_NOT_STICKY
+    }
+
+    // ───────── 예약 작업·아침 브리핑: 앱이 꺼져 있어도 나오가 일한다 ─────────
+
+    private val bg = java.util.concurrent.Executors.newSingleThreadExecutor()
+    private val main = android.os.Handler(android.os.Looper.getMainLooper())
+
+    private fun runTask(kind: String, prompt: String, msg: String, attempt: Int) {
+        val prefs = getSharedPreferences("nao", MODE_PRIVATE)
+        val store = try { Store(this) } catch (_: Throwable) { null }
+        val sys = NaoBrain.buildPrompt(store?.memoryText() ?: "", store?.skills ?: emptyList(), prefs.getString("style", "") ?: "")
+        if (NaoBrain.busy || NaoBrain.state == NaoBrain.State.LOADING) {
+            // 지금 대화 중이면 1분 뒤 다시 (최대 15번)
+            if (attempt < 15) main.postDelayed({ runTask(kind, prompt, msg, attempt + 1) }, 60_000)
+            else done(kind, msg, prompt, null)
+            return
+        }
+        val go = { bg.execute { work(kind, prompt, msg, sys) } }
+        if (NaoBrain.state != NaoBrain.State.READY) {
+            val model = java.io.File(getExternalFilesDir(null), MainActivity.MODEL_FILE)
+            if (!model.exists()) { done(kind, msg, prompt, null); return }
+            NaoBrain.load(this, model.path, sys, emptyList(), "__task__", prefs.getBoolean("cpuOnly", false)) { ok ->
+                if (ok) go() else done(kind, msg, prompt, null)
+            }
+        } else go()
+    }
+
+    /** (일하는 스레드에서) 자료를 모으고 나오에게 묻는다 */
+    private fun work(kind: String, prompt: String, msg: String, sys: String) {
+        val prefs = getSharedPreferences("nao", MODE_PRIVATE)
+        val material = StringBuilder()
+        val ask: String
+        if (kind == "brief") {
+            val city = prefs.getString("briefCity", "서울") ?: "서울"
+            val today = java.time.LocalDate.now()
+            val ev = PhoneTools.events(this, today, today.plusDays(1))
+            material.append("[오늘 일정]\n").append(if (ev.isEmpty()) "(없음)" else ev.joinToString("\n") { "- $it" }).append("\n\n")
+            val endOfDay = today.plusDays(1).atStartOfDay(java.time.ZoneId.systemDefault()).toInstant().toEpochMilli()
+            val rs = Reminders.all(this).filter { it.at in System.currentTimeMillis()..endOfDay }
+            material.append("[오늘 알림 예약]\n").append(if (rs.isEmpty()) "(없음)" else rs.joinToString("\n") {
+                "- " + Reminders.pretty(java.time.LocalDateTime.ofInstant(java.time.Instant.ofEpochMilli(it.at), java.time.ZoneId.systemDefault())) + " " + it.msg
+            }).append("\n\n")
+            val w = try { WebSearch.search("$city 오늘 날씨", 4).take(2).also { WebSearch.readPages(it, 900) {} } } catch (_: Throwable) { emptyList() }
+            material.append("[$city 날씨 자료]\n").append(w.joinToString("\n") { it.text.ifBlank { it.snippet } }.ifBlank { "(못 찾음)" }).append("\n")
+            ask = "아침 브리핑을 해 줘. 날씨(기온, 비·눈), 오늘 일정, 오늘 알림 순서로 짧게. 일정이 없으면 없다고 해."
+        } else {
+            if (Router.needsSearch(prompt) || Router.has(Router.TASK_VERBS, prompt)) {
+                val found = try { WebSearch.search(Router.searchQuery(prompt), 5).take(3).also { WebSearch.readPages(it, 1200) {} } } catch (_: Throwable) { emptyList() }
+                if (found.isNotEmpty()) material.append("[웹에서 찾은 자료]\n").append(found.joinToString("\n\n") { it.title + "\n" + it.text.ifBlank { it.snippet } }).append("\n")
+            }
+            ask = prompt + "\n(사용자가 예약해 둔 일이야. 바로 결과만 짧게 알려 줘. 자료 번호나 주소는 쓰지 마.)"
+        }
+        val text = Router.nowLine() + "\n" + material + "\n[할 일]\n" + ask
+        main.post { NaoBrain.oneShot(sys, text) { out -> main.post { done(kind, msg, prompt, out) } } }
+    }
+
+    private fun done(kind: String, msg: String, prompt: String, out: String?) {
+        val clean = out?.let { TextFilter.clean(it).replace(Regex("\\[[^\\]]{0,80}\\]"), "").trim() }
+        val title = if (kind == "brief") "나오 아침 브리핑" else "나오 예약 작업: $msg"
+        val body = clean?.ifBlank { null } ?: "지금은 할 수 없었어. 앱을 열어서 다시 부탁해 줘."
+        Reminders.notify(this, Reminders.CHANNEL_DONE, 3000 + (System.currentTimeMillis() % 1000).toInt(), title, body)
+        // 앱을 열면 '예약 작업' 대화방에 옮겨 둔다
+        val p = getSharedPreferences("nao_tasks", MODE_PRIVATE)
+        val arr = try { org.json.JSONArray(p.getString("results", "[]")) } catch (_: Throwable) { org.json.JSONArray() }
+        arr.put(org.json.JSONObject().put("title", title).put("prompt", if (kind == "brief") "아침 브리핑" else prompt).put("text", body).put("time", System.currentTimeMillis()))
+        p.edit().putString("results", arr.toString()).apply()
+        if (!getSharedPreferences("nao", MODE_PRIVATE).getBoolean("keepAwake", true)) { stopForeground(STOP_FOREGROUND_REMOVE); stopSelf() }
     }
 
     companion object {
@@ -64,5 +140,6 @@ class NaoService : Service() {
         const val ID = 7
         const val ACTION_STOP = "com.light.nao.STOP"
         const val ACTION_QUIET = "com.light.nao.QUIET"
+        const val ACTION_TASK = "com.light.nao.TASK"
     }
 }

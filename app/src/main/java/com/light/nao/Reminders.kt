@@ -25,7 +25,11 @@ import java.util.Locale
  */
 object Reminders {
 
-    data class Item(val id: Int, val at: Long, val msg: String)
+    /**
+     * kind: remind(알림만) / task(정해진 시간에 나오가 일하기) / brief(아침 브리핑)
+     * repeat: "" / daily / weekdays / weekly
+     */
+    data class Item(val id: Int, val at: Long, val msg: String, val kind: String = "remind", val repeat: String = "", val prompt: String = "")
 
     private const val PREFS = "nao_reminders"
     const val CHANNEL = "nao_remind"
@@ -51,10 +55,30 @@ object Reminders {
         return t.toIntOrNull() ?: NUM[t]
     }
 
+    /** 반복 규칙과 반복 말을 뗀 글 */
+    fun repeatOf(text: String): Pair<String, String> {
+        val rule = when {
+            Regex("평일|주중").containsMatchIn(text) -> "weekdays"
+            Regex("매주\\s*[월화수목금토일]요일|[월화수목금토일]요일마다").containsMatchIn(text) -> "weekly"
+            Regex("매일|날마다|아침마다|저녁마다|밤마다|점심마다").containsMatchIn(text) -> "daily"
+            else -> ""
+        }
+        val cleaned = text.replace(Regex("매일|날마다|평일마다|평일에|평일|주중에|주중|매주"), " ").replace("마다", " ")
+        return rule to cleaned
+    }
+
+    data class When(val at: LocalDateTime, val msg: String, val repeat: String, val rest: String)
+
     /** 알림 예약 말이면 (시각, 내용), 아니면 null */
-    fun parse(text: String, now: LocalDateTime = LocalDateTime.now()): Pair<LocalDateTime, String>? {
+    fun parse(text: String, now: LocalDateTime = LocalDateTime.now()): When? {
         if (!TRIG.containsMatchIn(text)) return null
         if (INFO.containsMatchIn(text) && !STRONG.containsMatchIn(text)) return null
+        return parseTime(text, now)
+    }
+
+    /** 시간 말만 보고 해석 (알림·예약 작업·캘린더 공통). 시간 말이 없으면 null */
+    fun parseTime(text0: String, now: LocalDateTime = LocalDateTime.now()): When? {
+        val (repeat, text) = repeatOf(text0)
         val spans = mutableListOf<IntRange>()
         var whenAt: LocalDateTime
         val rel = REL.find(text)
@@ -71,7 +95,7 @@ object Reminders {
             val dm = DAY.find(text)
             val am = AMPM.find(text)
             val cm = CLK.find(text)
-            if (dm == null && cm == null) return null
+            if (dm == null && cm == null && repeat.isEmpty()) return null
             var day: LocalDate = now.toLocalDate()
             var explicit = false
             if (dm != null) {
@@ -117,7 +141,13 @@ object Reminders {
                 if (!whenAt.isAfter(now) && !explicit) whenAt = whenAt.plusDays(1)
             }
         }
+        if (repeat == "weekdays") while (whenAt.dayOfWeek == DayOfWeek.SATURDAY || whenAt.dayOfWeek == DayOfWeek.SUNDAY) whenAt = whenAt.plusDays(1)
         if (!whenAt.isAfter(now)) return null
+        var rest = text
+        spans.sortedByDescending { it.first }.forEach { r -> rest = rest.substring(0, r.first) + " " + rest.substring(r.last + 1) }
+        rest = Regex("^\\s*(?:에|에는|쯤|정도)\\s+").replace(rest, "")
+        rest = Regex("\\s+(?:에|쯤|정도)\\s+").replace(" $rest ", " ")
+        rest = Regex("\\s+").replace(rest, " ").trim(' ', ',', '.')
         var msg = text
         spans.sortedByDescending { it.first }.forEach { r -> msg = msg.substring(0, r.first) + " " + msg.substring(r.last + 1) }
         msg = END.replace(msg, "")
@@ -126,8 +156,24 @@ object Reminders {
         msg = Regex("\\s+").replace(msg, " ").trim(' ', ',', '.', '에')
         msg = Regex("(\\S)라고$").replace(msg) { it.groupValues[1] + "기" }
         if (msg.isEmpty()) msg = if (text.contains("깨워")) "일어날 시간" else "알림"
-        return whenAt to msg
+        return When(whenAt, msg, repeat, rest.ifEmpty { text0 })
     }
+
+    /** 반복 알림의 다음 시각 */
+    fun nextAt(it: Item): Long? {
+        val zone = ZoneId.systemDefault()
+        var t = LocalDateTime.ofInstant(java.time.Instant.ofEpochMilli(it.at), zone)
+        val now = LocalDateTime.now()
+        when (it.repeat) {
+            "daily" -> do { t = t.plusDays(1) } while (!t.isAfter(now))
+            "weekly" -> do { t = t.plusWeeks(1) } while (!t.isAfter(now))
+            "weekdays" -> do { t = t.plusDays(1) } while (!t.isAfter(now) || t.dayOfWeek == DayOfWeek.SATURDAY || t.dayOfWeek == DayOfWeek.SUNDAY)
+            else -> return null
+        }
+        return t.atZone(zone).toInstant().toEpochMilli()
+    }
+
+    fun repeatWord(r: String) = when (r) { "daily" -> "매일 "; "weekdays" -> "평일마다 "; "weekly" -> "매주 "; else -> "" }
 
     /** "12월 12일 (토) 오전 8:00" */
     fun pretty(t: LocalDateTime): String {
@@ -148,22 +194,34 @@ object Reminders {
 
     fun all(ctx: Context): List<Item> {
         val arr = try { JSONArray(ctx.getSharedPreferences(PREFS, 0).getString("list", "[]")) } catch (_: Throwable) { JSONArray() }
-        return (0 until arr.length()).map { arr.getJSONObject(it) }.map { Item(it.getInt("id"), it.getLong("at"), it.getString("msg")) }
+        return (0 until arr.length()).map { arr.getJSONObject(it) }.map { Item(it.getInt("id"), it.getLong("at"), it.getString("msg"), it.optString("kind", "remind"), it.optString("repeat", ""), it.optString("prompt", "")) }
             .sortedBy { it.at }
     }
 
     private fun saveAll(ctx: Context, list: List<Item>) {
         val arr = JSONArray()
-        list.forEach { arr.put(JSONObject().put("id", it.id).put("at", it.at).put("msg", it.msg)) }
+        list.forEach { arr.put(JSONObject().put("id", it.id).put("at", it.at).put("msg", it.msg).put("kind", it.kind).put("repeat", it.repeat).put("prompt", it.prompt)) }
         ctx.getSharedPreferences(PREFS, 0).edit().putString("list", arr.toString()).apply()
     }
 
-    fun add(ctx: Context, at: LocalDateTime, msg: String): Item {
+    fun add(ctx: Context, at: LocalDateTime, msg: String, kind: String = "remind", repeat: String = "", prompt: String = ""): Item {
         val ms = at.atZone(ZoneId.systemDefault()).toInstant().toEpochMilli()
-        val r = Item((System.currentTimeMillis() % 1_000_000_000).toInt(), ms, msg)
+        val r = Item((System.currentTimeMillis() % 1_000_000_000).toInt(), ms, msg, kind, repeat, prompt)
         saveAll(ctx, all(ctx) + r)
         schedule(ctx, r)
         return r
+    }
+
+    fun get(ctx: Context, id: Int): Item? = all(ctx).firstOrNull { it.id == id }
+
+    /** 반복이면 다음 시각으로 다시 걸고, 아니면 지운다 */
+    fun afterFire(ctx: Context, id: Int) {
+        val it = get(ctx, id) ?: return
+        val next = nextAt(it)
+        if (next == null) { remove(ctx, id); return }
+        val n = it.copy(at = next)
+        saveAll(ctx, all(ctx).map { x -> if (x.id == id) n else x })
+        schedule(ctx, n)
     }
 
     fun remove(ctx: Context, id: Int) {
@@ -193,7 +251,9 @@ object Reminders {
         val now = System.currentTimeMillis()
         val list = all(ctx)
         list.filter { it.at > now }.forEach { schedule(ctx, it) }
-        saveAll(ctx, list.filter { it.at > now - 60_000 })
+        // 반복 예약은 지난 것이어도 다음 시각으로 다시 건다
+        list.filter { it.at <= now && it.repeat.isNotEmpty() }.forEach { afterFire(ctx, it.id) }
+        saveAll(ctx, all(ctx).filter { it.at > now - 60_000 || it.repeat.isNotEmpty() })
     }
 
     // ───────── 알림 띄우기 ─────────
@@ -229,9 +289,20 @@ object Reminders {
 class ReminderReceiver : BroadcastReceiver() {
     override fun onReceive(ctx: Context, intent: Intent) {
         val id = intent.getIntExtra("id", 0)
-        val msg = intent.getStringExtra("msg") ?: "알림"
-        Reminders.notify(ctx, Reminders.CHANNEL, 2000 + (id % 100000), "나오 알림", msg)
-        Reminders.remove(ctx, id)
+        val item = Reminders.get(ctx, id)
+        val msg = item?.msg ?: intent.getStringExtra("msg") ?: "알림"
+        if (item != null && (item.kind == "task" || item.kind == "brief")) {
+            // 나오가 일해야 하는 예약: 깨어 있는 서비스에게 맡긴다
+            try {
+                ctx.startForegroundService(Intent(ctx, NaoService::class.java).setAction(NaoService.ACTION_TASK)
+                    .putExtra("id", id).putExtra("kind", item.kind).putExtra("prompt", item.prompt).putExtra("msg", item.msg))
+            } catch (_: Throwable) {
+                Reminders.notify(ctx, Reminders.CHANNEL, 2000 + (id % 100000), "나오 예약 작업", "'${item.msg}' 할 시간이야. 앱을 열어 줘.")
+            }
+        } else {
+            Reminders.notify(ctx, Reminders.CHANNEL, 2000 + (id % 100000), "나오 알림", msg)
+        }
+        Reminders.afterFire(ctx, id)
     }
 }
 

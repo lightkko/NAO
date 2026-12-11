@@ -68,4 +68,6 @@ kotlin {
 dependencies {
     implementation("com.google.ai.edge.litertlm:litertlm-android:0.18.1")
     implementation("androidx.webkit:webkit:1.12.1")
+    // PDF 글 읽기 (첨부 파일)
+    implementation("com.tom-roush:pdfbox-android:2.0.27.0")
 }

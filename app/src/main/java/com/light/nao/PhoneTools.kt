@@ -1,0 +1,322 @@
+package com.light.nao
+
+import android.Manifest
+import android.app.Activity
+import android.content.ContentUris
+import android.content.ContentValues
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.hardware.camera2.CameraCharacteristics
+import android.hardware.camera2.CameraManager
+import android.net.Uri
+import android.provider.AlarmClock
+import android.provider.CalendarContract
+import android.provider.ContactsContract
+import android.provider.Settings
+import java.time.LocalDate
+import java.time.LocalDateTime
+import java.time.ZoneId
+import java.util.Calendar
+import java.util.TimeZone
+
+/**
+ * 폰 조작: 손전등, 타이머, 알람, 전화, 문자, 길찾기, 캘린더(보기·추가), 앱 열기.
+ * 말 알아듣기는 앱이 직접 한다 (작은 두뇌는 이런 걸 자주 놓침). 규칙은 파이썬으로 먼저 시험했다.
+ */
+object PhoneTools {
+
+    /** confirm이 있으면 사용자에게 먼저 묻고, 확인하면 run 실행. run은 나오의 대답을 돌려준다. */
+    class Act(val label: String, val confirm: String?, val run: (Activity) -> String)
+
+    private fun has(p: String, t: String) = Router.has(p, t)
+
+    private fun granted(a: Activity, p: String) = a.checkSelfPermission(p) == PackageManager.PERMISSION_GRANTED
+
+    /** 권한이 없으면 물어보고 null */
+    private fun need(a: Activity, vararg ps: String): Boolean {
+        val miss = ps.filter { !granted(a, it) }
+        if (miss.isEmpty()) return true
+        a.requestPermissions(miss.toTypedArray(), 31)
+        return false
+    }
+
+    private val NUM = mapOf("한" to 1, "두" to 2, "세" to 3, "네" to 4, "다섯" to 5, "여섯" to 6, "일곱" to 7, "여덟" to 8,
+        "아홉" to 9, "열" to 10, "열다섯" to 15, "스무" to 20, "삼십" to 30, "사십" to 40, "오십" to 50, "반" to 30)
+
+    private fun num(s: String?): Int? = s?.trim()?.let { it.toIntOrNull() ?: NUM[it] }
+
+    // ───────── 먼저 보는 것 (알림 예약보다 앞) ─────────
+
+    fun matchEarly(a: Activity, t: String): Act? {
+        // 손전등
+        if (has("손전등|플래시|후레시|랜턴", t) && has("켜|꺼|on|off", t)) {
+            val on = !has("꺼|off", t)
+            return Act("손전등", null) { torch(it, on) }
+        }
+        // 타이머
+        if (has("타이머", t)) {
+            val w = "(\\d+|한|두|세|네|다섯|여섯|일곱|여덟|아홉|열다섯|열|스무|삼십|사십|오십)"
+            val h = Regex("$w\\s*시간").find(t)?.groupValues?.get(1)
+            val m = Regex("$w\\s*분").find(t)?.groupValues?.get(1)
+            val s = Regex("$w\\s*초").find(t)?.groupValues?.get(1)
+            val sec = (num(h) ?: 0) * 3600 + (num(m) ?: 0) * 60 + (num(s) ?: 0)
+            if (sec <= 0) return null
+            return Act("타이머", null) {
+                val i = Intent(AlarmClock.ACTION_SET_TIMER).putExtra(AlarmClock.EXTRA_LENGTH, sec)
+                    .putExtra(AlarmClock.EXTRA_MESSAGE, "나오 타이머").putExtra(AlarmClock.EXTRA_SKIP_UI, true)
+                try { it.startActivity(i); "${pretty(sec)} 타이머 맞췄어." } catch (_: Throwable) { "이 폰에서 타이머를 맞출 수 있는 앱을 못 찾았어." }
+            }
+        }
+        // 알람 (시계 앱)
+        if (has("알람", t) && has("맞춰|설정|켜|해 ?줘|잡아|울려", t)) {
+            val w = Reminders.parseTime(t) ?: return null
+            return Act("알람", null) {
+                val i = Intent(AlarmClock.ACTION_SET_ALARM)
+                    .putExtra(AlarmClock.EXTRA_HOUR, w.at.hour).putExtra(AlarmClock.EXTRA_MINUTES, w.at.minute)
+                    .putExtra(AlarmClock.EXTRA_MESSAGE, "나오 알람").putExtra(AlarmClock.EXTRA_SKIP_UI, true)
+                when (w.repeat) {
+                    "daily" -> i.putExtra(AlarmClock.EXTRA_DAYS, arrayListOf(Calendar.SUNDAY, Calendar.MONDAY, Calendar.TUESDAY, Calendar.WEDNESDAY, Calendar.THURSDAY, Calendar.FRIDAY, Calendar.SATURDAY))
+                    "weekdays" -> i.putExtra(AlarmClock.EXTRA_DAYS, arrayListOf(Calendar.MONDAY, Calendar.TUESDAY, Calendar.WEDNESDAY, Calendar.THURSDAY, Calendar.FRIDAY))
+                }
+                val ap = if (w.at.hour < 12) "오전" else "오후"
+                val h12 = if (w.at.hour % 12 == 0) 12 else w.at.hour % 12
+                try { it.startActivity(i); "${Reminders.repeatWord(w.repeat)}$ap $h12:${"%02d".format(w.at.minute)} 알람 맞췄어." }
+                catch (_: Throwable) { "이 폰에서 알람을 맞출 수 있는 앱을 못 찾았어." }
+            }
+        }
+        // 전화
+        Regex("^(.+?)\\s*(?:한테|에게|께)?\\s*전화\\s*(?:좀\\s*)?(?:걸어|해|걸|부탁)").find(t)?.let { m ->
+            val who = cleanName(m.groupValues[1])
+            if (who.isEmpty() || has("번호|뭐|몇", who)) return null
+            return callAct(a, who)
+        }
+        // 문자
+        Regex("^(.+?)\\s*(?:한테|에게|께)\\s*(.+?)\\s*(?:이?라고|고)?\\s*(?:문자|메시지|메세지)\\s*(?:좀\\s*)?(?:보내|해|남겨)").find(t)?.let { m ->
+            val who = cleanName(m.groupValues[1])
+            val body = m.groupValues[2].trim()
+            return smsAct(a, who, body)
+        }
+        // 길찾기
+        Regex("^(.+?)\\s*(?:까지|으로|로|에)?\\s*(?:가는\\s*길|길\\s*찾|어떻게\\s*가|길\\s*알려|길\\s*안내|가는\\s*방법)").find(t)?.let { m ->
+            val dest = m.groupValues[1].replace(Regex("^(여기서|지금|나|내가)\\s*"), "").trim()
+            if (dest.isEmpty()) return null
+            return Act("길찾기", null) { route(it, dest) }
+        }
+        // 캘린더에 일정 넣기
+        if (has("일정|스케줄|약속|캘린더", t) && has("추가|넣어|잡아|등록|만들어|저장", t)) {
+            val w = Reminders.parseTime(t) ?: return null
+            var title = w.rest.replace(Regex("캘린더에|일정에|일정|스케줄|약속|추가해?\\s*줘?|넣어\\s*줘?|잡아\\s*줘?|등록해?\\s*줘?|만들어\\s*줘?|저장해?\\s*줘?|해\\s*줘|좀"), " ")
+                .replace(Regex("\\s+(을|를|이|가|에)\\s*$"), "").replace(Regex("\\s+"), " ").trim()
+            if (title.isEmpty()) title = "일정"
+            val whenText = Reminders.pretty(w.at)
+            return Act("캘린더", "$whenText '$title' 일정을 캘린더에 넣을까?") { addEvent(it, title, w.at) }
+        }
+        // 캘린더 보기
+        if (!has(Router.REPEAT, t) && has("일정|스케줄|캘린더", t) && has("뭐|있|알려|보여|확인|어때|말해", t) && !has(Router.CLOCK_OR_REL, t)) {
+            return Act("캘린더", null) { readEvents(it, t) }
+        }
+        return null
+    }
+
+    // ───────── 나중에 보는 것 (알림 예약 다음) ─────────
+
+    fun matchOpen(a: Activity, t: String): Act? {
+        val m = Regex("^(.+?)\\s*(?:앱|어플)?\\s*(?:좀\\s*)?(?:열어|켜\\s*줘|켜|실행해|실행|틀어)\\s*(?:줘|봐|줄래)?[.!~ ]*$").find(t) ?: return null
+        val name = m.groupValues[1].trim()
+        settingsIntent(name)?.let { i -> return Act("설정", null) { try { it.startActivity(i); "$name 열었어." } catch (_: Throwable) { "그 설정을 열 수 없어." } } }
+        if (has("노래|음악|뮤직", name)) {
+            val pkg = listOf("com.iloen.melon", "com.spotify.music", "com.google.android.apps.youtube.music", "com.ktmusic.geniemusic",
+                "skplanet.musicmate", "com.sec.android.app.music").firstOrNull { a.packageManager.getLaunchIntentForPackage(it) != null }
+                ?: return null
+            return Act("앱", null) { it.startActivity(it.packageManager.getLaunchIntentForPackage(pkg)!!); "음악 앱 열었어." }
+        }
+        val app = findApp(a, name) ?: return null
+        return Act("앱", null) {
+            try { it.startActivity(app.second); "${app.first} 열었어." } catch (_: Throwable) { "${app.first}을 열 수 없어." }
+        }
+    }
+
+    // ───────── 실제 동작 ─────────
+
+    private fun pretty(sec: Int): String {
+        val h = sec / 3600; val m = sec % 3600 / 60; val s = sec % 60
+        return listOfNotNull(if (h > 0) "${h}시간" else null, if (m > 0) "${m}분" else null, if (s > 0) "${s}초" else null).joinToString(" ")
+    }
+
+    private fun torch(a: Activity, on: Boolean): String = try {
+        val cm = a.getSystemService(CameraManager::class.java)
+        val id = cm.cameraIdList.firstOrNull { cm.getCameraCharacteristics(it).get(CameraCharacteristics.FLASH_INFO_AVAILABLE) == true }
+        if (id == null) "이 폰에서 손전등을 찾지 못했어."
+        else { cm.setTorchMode(id, on); if (on) "손전등 켰어." else "손전등 껐어." }
+    } catch (e: Throwable) { "손전등을 못 켰어. (${e.message})" }
+
+    private fun cleanName(s: String) = s.replace(Regex("^(지금|빨리|얼른|나오야|나오)\\s*"), "")
+        .replace(Regex("(으로|로|에|한테|에게|께)$"), "").trim()
+
+    /** 이름 → (보이는 이름, 번호). 숫자로 된 번호면 그대로 */
+    private fun lookup(a: Activity, who: String): Pair<String, String>? {
+        val digits = who.replace(Regex("[^0-9+]"), "")
+        if (digits.length >= 3 && digits.length >= who.replace(" ", "").length - 3) return who to digits
+        if (!granted(a, Manifest.permission.READ_CONTACTS)) return null
+        a.contentResolver.query(
+            ContactsContract.CommonDataKinds.Phone.CONTENT_URI,
+            arrayOf(ContactsContract.CommonDataKinds.Phone.DISPLAY_NAME, ContactsContract.CommonDataKinds.Phone.NUMBER),
+            "${ContactsContract.CommonDataKinds.Phone.DISPLAY_NAME} LIKE ?", arrayOf("%$who%"), null,
+        )?.use { c -> if (c.moveToFirst()) return c.getString(0) to c.getString(1) }
+        return null
+    }
+
+    private fun callAct(a: Activity, who: String): Act {
+        val found = lookup(a, who)
+        if (found == null) return Act("전화", null) {
+            if (!granted(it, Manifest.permission.READ_CONTACTS)) { need(it, Manifest.permission.READ_CONTACTS); "연락처를 보려면 권한이 필요해. 허용하고 다시 말해 줘." }
+            else "연락처에서 '$who'를 못 찾았어. 이름을 다시 말해 주거나 번호를 알려 줘."
+        }
+        return Act("전화", "${found.first}(${found.second})에게 전화 걸까?") {
+            val call = granted(it, Manifest.permission.CALL_PHONE)
+            if (!call) need(it, Manifest.permission.CALL_PHONE)
+            val i = Intent(if (call) Intent.ACTION_CALL else Intent.ACTION_DIAL, Uri.parse("tel:" + Uri.encode(found.second)))
+            try { it.startActivity(i); if (call) "${found.first}에게 전화 거는 중이야." else "전화 앱에 번호를 넣어 뒀어. 통화 버튼만 누르면 돼." }
+            catch (_: Throwable) { "전화를 걸 수 없어." }
+        }
+    }
+
+    private fun smsAct(a: Activity, who: String, body: String): Act {
+        val found = lookup(a, who)
+        if (found == null) return Act("문자", null) {
+            if (!granted(it, Manifest.permission.READ_CONTACTS)) { need(it, Manifest.permission.READ_CONTACTS); "연락처를 보려면 권한이 필요해. 허용하고 다시 말해 줘." }
+            else "연락처에서 '$who'를 못 찾았어."
+        }
+        return Act("문자", null) {
+            val i = Intent(Intent.ACTION_SENDTO, Uri.parse("smsto:" + Uri.encode(found.second))).putExtra("sms_body", body)
+            try { it.startActivity(i); "${found.first}에게 보낼 문자를 써 뒀어: \"$body\"\n보내기만 누르면 돼." } catch (_: Throwable) { "문자 앱을 열 수 없어." }
+        }
+    }
+
+    private fun route(a: Activity, dest: String): String {
+        val pm = a.packageManager
+        val enc = Uri.encode(dest)
+        val i = when {
+            pm.getLaunchIntentForPackage("com.nhn.android.nmap") != null ->
+                Intent(Intent.ACTION_VIEW, Uri.parse("nmap://route/public?dname=$enc&appname=com.light.nao"))
+            pm.getLaunchIntentForPackage("net.daum.android.map") != null ->
+                Intent(Intent.ACTION_VIEW, Uri.parse("kakaomap://search?q=$enc"))
+            else -> Intent(Intent.ACTION_VIEW, Uri.parse("https://www.google.com/maps/dir/?api=1&destination=$enc&travelmode=transit"))
+        }
+        return try { a.startActivity(i); "$dest 가는 길을 지도에서 열었어." } catch (_: Throwable) { "지도 앱을 열 수 없어." }
+    }
+
+    private fun addEvent(a: Activity, title: String, at: LocalDateTime): String {
+        val zone = ZoneId.systemDefault()
+        val begin = at.atZone(zone).toInstant().toEpochMilli()
+        val end = begin + 60 * 60 * 1000
+        if (granted(a, Manifest.permission.WRITE_CALENDAR) && granted(a, Manifest.permission.READ_CALENDAR)) {
+            val calId = a.contentResolver.query(
+                CalendarContract.Calendars.CONTENT_URI,
+                arrayOf(CalendarContract.Calendars._ID, CalendarContract.Calendars.IS_PRIMARY, CalendarContract.Calendars.CALENDAR_ACCESS_LEVEL),
+                "${CalendarContract.Calendars.VISIBLE} = 1 AND ${CalendarContract.Calendars.CALENDAR_ACCESS_LEVEL} >= ${CalendarContract.Calendars.CAL_ACCESS_CONTRIBUTOR}",
+                null, "${CalendarContract.Calendars.IS_PRIMARY} DESC",
+            )?.use { c -> if (c.moveToFirst()) c.getLong(0) else null }
+            if (calId != null) {
+                val v = ContentValues().apply {
+                    put(CalendarContract.Events.CALENDAR_ID, calId)
+                    put(CalendarContract.Events.TITLE, title)
+                    put(CalendarContract.Events.DTSTART, begin)
+                    put(CalendarContract.Events.DTEND, end)
+                    put(CalendarContract.Events.EVENT_TIMEZONE, TimeZone.getDefault().id)
+                }
+                val uri = try { a.contentResolver.insert(CalendarContract.Events.CONTENT_URI, v) } catch (_: Throwable) { null }
+                if (uri != null) return "${Reminders.pretty(at)}에 '$title' 일정 넣었어."
+            }
+        } else need(a, Manifest.permission.READ_CALENDAR, Manifest.permission.WRITE_CALENDAR)
+        // 권한이 없거나 실패하면 캘린더 앱에 미리 채워서 연다
+        val i = Intent(Intent.ACTION_INSERT).setData(CalendarContract.Events.CONTENT_URI)
+            .putExtra(CalendarContract.EXTRA_EVENT_BEGIN_TIME, begin).putExtra(CalendarContract.EXTRA_EVENT_END_TIME, end)
+            .putExtra(CalendarContract.Events.TITLE, title)
+        return try { a.startActivity(i); "캘린더 앱에 '$title' 일정을 채워 뒀어. 저장만 누르면 돼. (캘린더 권한을 허용하면 다음부턴 바로 넣을게)" }
+        catch (_: Throwable) { "캘린더 앱을 찾지 못했어." }
+    }
+
+    /** 오늘/내일/모레/이번 주/다음 주 일정 */
+    fun readEvents(a: Activity, t: String): String {
+        if (!granted(a, Manifest.permission.READ_CALENDAR)) { need(a, Manifest.permission.READ_CALENDAR, Manifest.permission.WRITE_CALENDAR); return "캘린더를 보려면 권한이 필요해. 허용하고 다시 물어봐 줘." }
+        val today = LocalDate.now()
+        val (label, from, to) = when {
+            has("다음\\s*주", t) -> Triple("다음 주", today.plusDays((8 - today.dayOfWeek.value).toLong()), today.plusDays((15 - today.dayOfWeek.value).toLong()))
+            has("이번\\s*주|주간", t) -> Triple("이번 주", today, today.plusDays((8 - today.dayOfWeek.value).toLong()))
+            has("모레", t) -> Triple("모레", today.plusDays(2), today.plusDays(3))
+            has("내일", t) -> Triple("내일", today.plusDays(1), today.plusDays(2))
+            else -> Triple("오늘", today, today.plusDays(1))
+        }
+        val ev = events(a, from, to)
+        if (ev.isEmpty()) return "$label 캘린더에 일정이 없어."
+        return "$label 일정 ${ev.size}개야.\n" + ev.joinToString("\n") { "- $it" }
+    }
+
+    /** 캘린더 일정 목록 (권한이 없으면 빈 목록) — 브리핑에서도 씀 */
+    fun events(ctx: android.content.Context, from: LocalDate, to: LocalDate): List<String> {
+        if (ctx.checkSelfPermission(Manifest.permission.READ_CALENDAR) != PackageManager.PERMISSION_GRANTED) return emptyList()
+        val zone = ZoneId.systemDefault()
+        val b = from.atStartOfDay(zone).toInstant().toEpochMilli()
+        val e = to.atStartOfDay(zone).toInstant().toEpochMilli()
+        val uri = CalendarContract.Instances.CONTENT_URI.buildUpon().also { ContentUris.appendId(it, b); ContentUris.appendId(it, e) }.build()
+        val out = mutableListOf<String>()
+        try {
+            ctx.contentResolver.query(uri, arrayOf(CalendarContract.Instances.TITLE, CalendarContract.Instances.BEGIN,
+                CalendarContract.Instances.ALL_DAY, CalendarContract.Instances.EVENT_LOCATION), null, null, "${CalendarContract.Instances.BEGIN} ASC")?.use { c ->
+                while (c.moveToNext()) {
+                    val title = c.getString(0) ?: "(제목 없음)"
+                    val at = LocalDateTime.ofInstant(java.time.Instant.ofEpochMilli(c.getLong(1)), zone)
+                    val allDay = c.getInt(2) == 1
+                    val loc = c.getString(3)?.takeIf { it.isNotBlank() }?.let { " ($it)" } ?: ""
+                    val day = if (from.plusDays(1) == to) "" else "${at.monthValue}/${at.dayOfMonth} "
+                    val time = if (allDay) "하루 종일" else (if (at.hour < 12) "오전 " else "오후 ") + (if (at.hour % 12 == 0) 12 else at.hour % 12) + ":" + "%02d".format(at.minute)
+                    out.add("$day$time $title$loc")
+                }
+            }
+        } catch (_: Throwable) {}
+        return out
+    }
+
+    private fun settingsIntent(name: String): Intent? = when {
+        has("와이파이|wifi|wi-fi", name) -> Intent(Settings.ACTION_WIFI_SETTINGS)
+        has("블루투스", name) -> Intent(Settings.ACTION_BLUETOOTH_SETTINGS)
+        has("배터리", name) -> Intent(Intent.ACTION_POWER_USAGE_SUMMARY)
+        has("화면|디스플레이|밝기", name) -> Intent(Settings.ACTION_DISPLAY_SETTINGS)
+        has("소리|음량|볼륨", name) -> Intent(Settings.ACTION_SOUND_SETTINGS)
+        has("^설정$|^설정 ?앱$", name) -> Intent(Settings.ACTION_SETTINGS)
+        else -> null
+    }
+
+    private val ALIAS = mapOf(
+        "유튜브" to "youtube", "카톡" to "카카오톡", "카카오톡" to "카카오톡", "인스타" to "instagram", "인스타그램" to "instagram",
+        "크롬" to "chrome", "구글" to "google", "지메일" to "gmail", "네이버" to "naver", "페이스북" to "facebook",
+        "트위터" to "x", "엑스" to "x", "넷플릭스" to "netflix", "쿠팡" to "쿠팡", "배민" to "배달의민족", "당근" to "당근",
+        "토스" to "토스", "카메라" to "카메라", "갤러리" to "갤러리", "사진" to "갤러리", "계산기" to "계산기", "시계" to "시계",
+        "메모" to "notes", "캘린더" to "캘린더", "달력" to "캘린더", "지도" to "지도", "플레이스토어" to "play 스토어", "스포티파이" to "spotify",
+        "멜론" to "melon", "디스코드" to "discord", "틱톡" to "tiktok", "업비트" to "업비트",
+    )
+
+    /** 이름으로 앱 찾기 → (앱 이름, 여는 인텐트) */
+    private fun findApp(a: Activity, name0: String): Pair<String, Intent>? {
+        val name = name0.replace(Regex("(을|를|좀)$"), "").trim()
+        if (name.isEmpty() || name.length > 20) return null
+        val want = (ALIAS[name] ?: name).lowercase().replace(" ", "")
+        val pm = a.packageManager
+        val apps = pm.queryIntentActivities(Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER), 0)
+        val scored = apps.mapNotNull { ri ->
+            val label = ri.loadLabel(pm).toString()
+            val l = label.lowercase().replace(" ", "")
+            val score = when {
+                l == want -> 3
+                l.startsWith(want) -> 2
+                l.contains(want) || (want.length >= 3 && want.contains(l) && l.length >= 2) -> 1
+                else -> 0
+            }
+            if (score == 0 || ri.activityInfo.packageName == a.packageName) null else Triple(score, label, ri)
+        }.sortedByDescending { it.first }
+        val best = scored.firstOrNull() ?: return null
+        val i = pm.getLaunchIntentForPackage(best.third.activityInfo.packageName) ?: return null
+        return best.second to i
+    }
+}
