@@ -3038,7 +3038,11 @@ if(btn){btn.click();return 'click';}return 'none';})()""", null)
                 proc.add("지금 ${Weather.tempShort(r.temp)}, ${Weather.sky(r.code)}, 습도 ${r.humidity}%")
                 val off = Weather.dayOffset(t)
                 weatherCard(box, r)
-                if (Weather.isDrone(t)) {
+                if (Weather.isSun(t) && !Weather.isDrone(t)) {
+                    endAnswer(box, Weather.sunText(r, if (off < 0) 0 else off))
+                    quickReplies(box, listOf("드론 날려도 돼?", "내일 해 몇 시에 떠?"))
+                }
+                else if (Weather.isDrone(t)) {
                     endAnswer(box, Weather.droneAdvice(r))
                     quickReplies(box, listOf("청주공항 메타 알려줘", "내일 날씨는?"))
                 }

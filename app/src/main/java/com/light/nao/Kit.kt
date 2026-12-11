@@ -815,6 +815,24 @@ object Kit {
         return sb.toString().trim().ifEmpty { null }
     }
 
+    // ═════════ 기념일 날짜 ('3월 1일부터 100일', '사귄 지 300일 되는 날') ═════════
+
+    fun anniversaryReply(t0: String, today: LocalDate = LocalDate.now()): String? {
+        val t = norm(t0)
+        val m = Regex("(?:(\\d{4})\\s*년\\s*)?(\\d{1,2})\\s*월\\s*(\\d{1,2})\\s*일\\s*(?:부터|에서|로부터|기준으로)\\s*(\\d+)\\s*일\\s*(째|되는|뒤|후|이면|은|는)?").find(t) ?: return null
+        if (!has("언제|며칠|무슨\\s*요일|날짜|되는\\s*날|째", t)) return null
+        val y = m.groupValues[1].toIntOrNull() ?: today.year.let { yy -> if (LocalDate.of(yy, m.groupValues[2].toInt().coerceIn(1, 12), 1).isAfter(today)) yy - 1 else yy }
+        val start = try { LocalDate.of(y, m.groupValues[2].toInt(), m.groupValues[3].toInt()) } catch (_: Throwable) { return null }
+        val k = m.groupValues[4].toLong()
+        if (k <= 0 || k > 100000) return null
+        val after = m.groupValues[5] in setOf("뒤", "후")
+        val d = if (after) start.plusDays(k) else start.plusDays(k - 1)
+        val left = ChronoUnit.DAYS.between(today, d)
+        return "${ymd(start)}${if (after) "부터 ${k}일 뒤" else "을 1일로 세면 ${k}일째"}는 **${ymd(d)}**이야. (" +
+            (if (left > 0) "D-$left" else if (left == 0L) "바로 오늘!" else "${-left}일 지났어") + ")" +
+            (if (!after) "\n(기념일은 보통 처음 날을 1일로 세. 처음 날 다음 날부터 세면 하루 늦은 ${md(d.plusDays(1))}이야)" else "")
+    }
+
     // ═════════ 진법 · 몇 주차 ═════════
 
     fun baseReply(t0: String): String? {
@@ -985,6 +1003,7 @@ object Kit {
         val r = listOf<Pair<() -> String?, String>>(
             { nowReply(t) } to "지금 시각·날짜 → 앱이 바로 답함",
             { holidayReply(t) } to "공휴일·음력 → 앱이 달력 표로 계산",
+            { anniversaryReply(t) } to "기념일 날짜 → 앱이 정확히 계산",
             { worldTimeReply(t) } to "세계 시간 → 앱이 시간대로 계산",
             { timeReply(t) } to "시간 계산 → 앱이 정확히 계산",
             { ageReply(t) } to "나이·띠·별자리 → 앱이 정확히 계산",

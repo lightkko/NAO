@@ -71,6 +71,8 @@ object Weather {
         if (Router.has("코드|파이썬|만들어|짜 ?줘|번역|역사|원리|왜 생기|뜻|소설|시 ?써|노래", t)) return false
         if (Router.has("날씨|기온|몇 ?도야|미세먼지|일기 ?예보|강수 ?확률|체감 ?온도|습도", t)) return true
         if (Router.has("우산", t) && Router.has("챙|필요|가져|써야|들고|있어야", t)) return true
+        // 0.4.7: 해 뜨는·지는 시각
+        if (Router.has("일몰|일출|해\\s*(지는|뜨는)\\s*(시간|시각|때)|해\\s*(언제|몇\\s*시에?)\\s*(져|떠|지|뜨)|해가\\s*(언제|몇\\s*시)", t)) return true
         // 0.4.7: 드론 날려도 되는지
         if (Router.has("드론", t) && Router.has("날려|날리|비행|띄워|띄우|날씨|바람|괜찮|돼", t) && !Router.has("추천|가격|사|자격증|시험|법|규정|만들", t)) return true
         // 0.4.7: 옷차림 ('오늘 뭐 입지', '내일 패딩 입어야 돼?')
@@ -287,6 +289,18 @@ object Weather {
 
     /** 단순히 날씨를 묻는 말이면 앱이 바로 답한다. 우산·옷·외출처럼 판단이 필요하면 두뇌에게 */
     fun isDrone(t: String) = Router.has("드론", t)
+    fun isSun(t: String) = Router.has("일몰|일출|해\\s*(지는|뜨는)|해\\s*(언제|몇\\s*시)|해가", t)
+
+    fun sunText(r: Report, off0: Int): String {
+        val off = off0.coerceIn(0, maxOf(0, r.days.size - 1))
+        val dy = r.days.getOrNull(off) ?: return sentence(r, off)
+        return try {
+            val up = java.time.LocalDateTime.parse(dy.sunrise); val down = java.time.LocalDateTime.parse(dy.sunset)
+            val len = java.time.Duration.between(up, down).toMinutes()
+            val day = when (off) { 0 -> "오늘"; 1 -> "내일"; else -> "${dy.date.monthValue}월 ${dy.date.dayOfMonth}일" }
+            "$day ${r.place.name} 해 뜨는 시각 **${hourMin(up)}**, 해 지는 시각 **${hourMin(down)}**이야. (낮 길이 ${len / 60}시간 ${len % 60}분)"
+        } catch (_: Throwable) { sentence(r, off) }
+    }
 
     /** 드론 날리기 좋은지 (바람·비·기온·해 지는 시각) — 무인항공기 공부하는 사용자용 */
     fun droneAdvice(r: Report): String = buildString {
