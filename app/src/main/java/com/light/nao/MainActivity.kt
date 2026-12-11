@@ -68,6 +68,7 @@ class MainActivity : Activity() {
         const val REQ_SAVE_ROOM = 11
         const val REQ_SAVE_ALL = 12
         const val REQ_PICK_IMAGE = 13
+        const val REQ_VOICE = 14
 
         // 클로드 앱 느낌: 따뜻한 크림색 바탕 + 도저블루 포인트
         val BLUE = Color.parseColor("#1E90FF")
@@ -404,6 +405,14 @@ class MainActivity : Activity() {
             }, FrameLayout.LayoutParams(dp(18), dp(18), Gravity.CENTER))
             pressable { pickImage() }
         }, LinearLayout.LayoutParams(dp(34), dp(34)))
+        toolRow.addView(FrameLayout(this).apply {
+            background = GradientDrawable().apply { shape = GradientDrawable.OVAL; setStroke(dp(1), LINE) }
+            addView(ImageView(this@MainActivity).apply {
+                setImageDrawable(getDrawable(R.drawable.ic_mic)!!.mutate().apply { setTint(TEXT) })
+            }, FrameLayout.LayoutParams(dp(18), dp(18), Gravity.CENTER))
+            contentDescription = "말로 하기"
+            pressable { startVoice() }
+        }, LinearLayout.LayoutParams(dp(34), dp(34)).apply { leftMargin = dp(6) })
         toolRow.addView(View(this), LinearLayout.LayoutParams(0, 1, 1f))
         brainChip = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL
@@ -645,6 +654,7 @@ class MainActivity : Activity() {
             prefs.edit().putBoolean("askedNoti", true).apply()
             requestPermissions(arrayOf(android.Manifest.permission.POST_NOTIFICATIONS), 21)
         }
+        if (!prefs.getBoolean("keepAwake", true)) return
         try { startForegroundService(Intent(this, NaoService::class.java)) } catch (_: Throwable) {}
     }
 
@@ -931,14 +941,18 @@ class MainActivity : Activity() {
             }
         }
         if (done) {
-            // 답 아래 작은 복사 버튼
-            val actions = LinearLayout(this).apply {
+            // 답 아래: 복사 · 읽어 주기 · 다시 답하기
+            val actions = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
+            fun act(res: Int, label: String, onClick: () -> Unit) = LinearLayout(this).apply {
                 orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL
-                setPadding(0, dp(6), dp(10), dp(6))
-                addView(icon(R.drawable.ic_copy, SUB, 16))
-                addView(text("복사", 12f, SUB, fSemi), LinearLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT).apply { leftMargin = dp(5) })
-                pressable { copy(raw) }
+                setPadding(0, dp(6), dp(16), dp(6))
+                addView(icon(res, SUB, 16))
+                addView(text(label, 12f, SUB, fSemi), LinearLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT).apply { leftMargin = dp(5) })
+                pressable { onClick() }
             }
+            actions.addView(act(R.drawable.ic_copy, "복사") { copy(raw) })
+            actions.addView(act(R.drawable.ic_speaker, "읽어 주기") { speak(raw) })
+            actions.addView(act(R.drawable.ic_refresh, "다시 답하기") { regenerate(wrap) })
             content.addView(actions, LinearLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT).apply { topMargin = dp(8) })
         }
     }
@@ -1081,6 +1095,31 @@ class MainActivity : Activity() {
     private val siteWords = Regex("네이버|구글|유튜브|다음에서|daum|카카오|쿠팡|인스타|페이스북|트위터|지메일|나무위키|위키백과|당근|배민|무신사|11번가|지마켓|옥션|넷플릭스|깃허브|naver|google|youtube|gmail|github|instagram|[a-z0-9-]+\\.(com|net|org|kr|co\\.kr|io)\\b", RegexOption.IGNORE_CASE)
     private val siteActions = Regex("에서|들어가|열어|접속|사이트|홈페이지|페이지|확인해|찾아|검색해|봐 ?줘|보여 ?줘|눌러|가입|주문|예약|메일")
 
+    /** "[지금: 2026년 12월 11일 금요일 오전 9:55]" */
+    private fun nowLine(): String {
+        val t = java.time.LocalDateTime.now()
+        val wd = t.dayOfWeek.getDisplayName(java.time.format.TextStyle.FULL, java.util.Locale.KOREAN)
+        val ap = if (t.hour < 12) "오전" else "오후"
+        val h = if (t.hour % 12 == 0) 12 else t.hour % 12
+        return "[지금: ${t.year}년 ${t.monthValue}월 ${t.dayOfMonth}일 $wd $ap $h:${"%02d".format(t.minute)}]"
+    }
+
+    // 날씨·환율·뉴스처럼 매일 바뀌는 건 두뇌가 모르니 앱이 먼저 검색으로 보낸다
+    private val liveTopics = Regex("날씨|기온|강수|미세먼지|환율|달러|엔화|주가|코스피|코스닥|나스닥|시세|비트코인|뉴스|속보|경기 결과|스코어|순위표|개봉|출시일|발매일|유가|기름값")
+    private val notSearch = Regex("코드|파이썬|자바|프로그램|함수|만들어|짜 ?줘|번역|요약|계산해|기억해|잊어")
+
+    private fun needsSearch(t: String): Boolean {
+        if (notSearch.containsMatchIn(t)) return false
+        if (liveTopics.containsMatchIn(t)) return true
+        return Regex("검색해|찾아 ?봐|찾아 ?줘|최신 정보|요즘 뜨는|최근 소식").containsMatchIn(t)
+    }
+
+    /** 검색어: 부탁하는 말끝은 떼고 짧게 */
+    private fun searchQuery(t: String): String =
+        t.replace(Regex("[?？!.~]+"), " ")
+            .replace(Regex("(좀\\s*)?(검색해|찾아\\s*봐|찾아\\s*줘|알려\\s*줘|어때|어떄|어떻게 돼|뭐야|궁금해|봐\\s*줘)(\\s*줘)?\\s*$"), "")
+            .replace(Regex("\\s+"), " ").trim().ifEmpty { t }
+
     /** 브라우저로 직접 해야 하는 일이면 true */
     private fun needsBrowser(t: String): Boolean {
         if (Regex("로그인|로그 인|sign ?in|log ?in", RegexOption.IGNORE_CASE).containsMatchIn(t)) return true
@@ -1162,6 +1201,21 @@ class MainActivity : Activity() {
             }
         }
 
+        // 알림 예약: 시간은 앱이 직접 계산한다 (작은 두뇌는 시간 계산을 자주 틀림)
+        if (image == null) Reminders.parse(t)?.let { (at, msg) ->
+            askNotiPermission()
+            val r = Reminders.add(this, at, msg)
+            val reply = "알겠어! ${Reminders.pretty(at)}에 '${r.msg}' 알려 줄게.\n예약한 알림은 왼쪽 목록 → 알림 예약에서 보고 지울 수 있어."
+            addUserBubble(t)
+            store.addMessage(room, Store.Msg(true, t))
+            val box = newAnswerBox()
+            Proc(box).apply { add("질문 받음"); add("알림 예약으로 판단 → ${Reminders.pretty(at)}"); finish() }
+            renderAnswer(box, reply, done = true)
+            store.addMessage(room, Store.Msg(false, reply, steps = (box.tag as Proc).steps.toList()))
+            updateStatus(); refreshButtons()
+            return
+        }
+
         // /검색, /브라우저, /스킬 같은 명령은 없앴다. 검색·브라우저·스킬은 나오가 스스로 판단해서 쓴다.
         var toBrain = t
         if (toBrain.isEmpty()) toBrain = "이 사진에 대해 설명해 줘."
@@ -1177,9 +1231,13 @@ class MainActivity : Activity() {
         renderAnswer(box, "", waiting = true)
 
         val goBrowser = image == null && needsBrowser(t)
+        val goSearch = !goBrowser && image == null && needsSearch(t)
         val run = {
-            if (goBrowser) { proc.add("스스로 판단: 웹사이트에서 직접 해야 하는 일 → 브라우저"); browserTask(t, box) }
-            else ask(toBrain, box, image)
+            when {
+                goBrowser -> { proc.add("스스로 판단: 웹사이트에서 직접 해야 하는 일 → 브라우저"); browserTask(t, box) }
+                goSearch -> { proc.add("스스로 판단: 최신 정보라 웹에서 찾아봐야 함"); webThenAsk(searchQuery(t), toBrain, box, image) }
+                else -> ask(toBrain, box, image)
+            }
         }
         if (NaoBrain.state != NaoBrain.State.READY) {
             // 두뇌가 아직 깨는 중이면 기다렸다가 실행한다
@@ -1231,7 +1289,7 @@ class MainActivity : Activity() {
         // 사진을 못 보는 상태면 글만 보낸다
         val img = if (image != null && NaoBrain.vision) image else null
         if (image != null) proc.add(if (img != null) "사진 보는 중" else "사진 기능이 꺼져 있어 글만 보냄")
-        val text = if (image != null && img == null) "$t\n\n(사용자가 사진을 보냈지만 지금은 사진을 볼 수 없어. 그렇다고 솔직하게 말해.)" else t
+        val text = nowLine() + "\n" + (if (image != null && img == null) "$t\n\n(사용자가 사진을 보냈지만 지금은 사진을 볼 수 없어. 그렇다고 솔직하게 말해.)" else t)
         // 출처 번호([1])나 출처 줄은 답에서 지운다 (출처는 '과정 보기'에만 남김)
         fun noCites(s: String): String {
             if (sources.isEmpty()) return s
@@ -1279,6 +1337,7 @@ class MainActivity : Activity() {
             }
             scrollToBottom()
             refreshButtons()
+            if (shown.isNotEmpty()) notifyIfAway("나오가 답했어", shown)
         }
 
         /** 나오가 도구를 쓰겠다고 했을 때: 멈춘 답이 끝나면 도구 실행 */
@@ -1543,6 +1602,7 @@ return JSON.stringify({title:document.title||'',url:location.href,items:out,text
         handoffContinue = then
         browserTitle.text = "너를 기다리는 중"
         sendBtn.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
+        notifyIfAway("나오가 부탁할 게 있어", what)
         // 페이지에 아이디·비밀번호 칸이 있는지 보고, 있으면 채팅에 입력 카드를 띄운다 (피클처럼)
         val wv = webView
         if (wv == null) { showAskCard(box, what, false, false, ""); return }
@@ -2031,7 +2091,7 @@ if(btn){btn.click();return 'click';}return 'none';})()""", null)
         if (agentInbox.isNotEmpty()) { agentInbox.forEach { done.add("사용자가 중간에 말함: $it") }; agentInbox.clear() }
         readPage { page ->
             val sb = StringBuilder()
-            sb.append("목표: ").append(goal).append("\n\n")
+            sb.append(nowLine()).append("\n목표: ").append(goal).append("\n\n")
             sb.append("지금까지 한 일:\n").append(if (done.isEmpty()) "(아직 없음)\n" else done.mapIndexed { i, s -> "${i + 1}. $s" }.joinToString("\n") + "\n")
             sb.append("\n[지금 페이지]\n")
             val url = page?.optString("url") ?: ""
@@ -2177,6 +2237,129 @@ if(btn){btn.click();return 'click';}return 'none';})()""", null)
         addBrowserChip(box, live = false)
         scrollToBottom()
         refreshButtons()
+        notifyIfAway(if (finished) "나오가 일을 끝냈어" else "나오가 일을 멈췄어", result)
+    }
+
+    // ═════════════════════════ 말로 하기, 읽어 주기, 다시 답하기, 알림 ═════════════════════════
+
+    private fun startVoice() {
+        val i = Intent(android.speech.RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
+            putExtra(android.speech.RecognizerIntent.EXTRA_LANGUAGE_MODEL, android.speech.RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
+            putExtra(android.speech.RecognizerIntent.EXTRA_LANGUAGE, "ko-KR")
+            putExtra(android.speech.RecognizerIntent.EXTRA_PROMPT, "나오에게 말해 줘")
+        }
+        try { startActivityForResult(i, REQ_VOICE) } catch (_: Throwable) { toast("이 폰에서 음성 입력 앱을 찾지 못했어요") }
+    }
+
+    private var tts: android.speech.tts.TextToSpeech? = null
+    private var ttsReady = false
+    private var speakingText: String? = null
+
+    /** 답을 소리 내어 읽기 (폰 안의 음성 엔진). 읽는 중에 다시 누르면 멈춤 */
+    private fun speak(raw: String) {
+        val t = tts
+        if (t != null && t.isSpeaking && speakingText == raw) { t.stop(); speakingText = null; return }
+        // 코드 상자와 주소는 빼고 읽는다
+        val plain = raw.split("```").filterIndexed { i, _ -> i % 2 == 0 }.joinToString(" 코드는 화면에서 봐 줘. ")
+            .replace(Regex("https?://\\S+"), "").replace(Regex("[#*`>_]"), " ").trim()
+        if (plain.isEmpty()) return
+        speakingText = raw
+        if (t == null) {
+            tts = android.speech.tts.TextToSpeech(this) { st ->
+                ttsReady = st == android.speech.tts.TextToSpeech.SUCCESS
+                if (ttsReady) {
+                    tts?.language = java.util.Locale.KOREAN
+                    tts?.speak(plain, android.speech.tts.TextToSpeech.QUEUE_FLUSH, null, "nao")
+                } else ui.post { toast("음성으로 읽을 수 없어요 (음성 엔진 없음)") }
+            }
+        } else if (ttsReady) t.speak(plain, android.speech.tts.TextToSpeech.QUEUE_FLUSH, null, "nao")
+    }
+
+    override fun onDestroy() {
+        try { tts?.shutdown() } catch (_: Throwable) {}
+        super.onDestroy()
+    }
+
+    /** 마지막 답만 다시 받는다: 마지막 질문과 답을 지우고 같은 질문을 다시 보낸다 */
+    private fun regenerate(box: LinearLayout) {
+        if (!isIdle()) return
+        val room = store.current
+        val msgs = room.messages
+        if (chatList.getChildAt(chatList.childCount - 1) !== box || msgs.size < 2 || msgs.last().fromUser) {
+            toast("마지막 답만 다시 받을 수 있어요"); return
+        }
+        val q = msgs[msgs.size - 2]
+        if (!q.fromUser) { toast("마지막 답만 다시 받을 수 있어요"); return }
+        msgs.removeAt(msgs.size - 1); msgs.removeAt(msgs.size - 1)
+        store.saveRoom(room)
+        chatList.removeView(box)
+        if (chatList.childCount > 0) chatList.removeViewAt(chatList.childCount - 1)  // 내 말풍선
+        // 대화 기록이 바뀌었으니 두뇌의 대화도 새로 연다
+        NaoBrain.key = ""
+        if (q.image != null && java.io.File(q.image).exists()) setImage(q.image)
+        input.setText(q.text)
+        onSendOrStop()
+    }
+
+    private fun askNotiPermission() {
+        if (Build.VERSION.SDK_INT >= 33 && checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS) != android.content.pm.PackageManager.PERMISSION_GRANTED)
+            requestPermissions(arrayOf(android.Manifest.permission.POST_NOTIFICATIONS), 21)
+    }
+
+    /** 앱 밖에 있을 때 일이 끝나면 알림으로 알려 준다 */
+    private fun notifyIfAway(title: String, body: String) {
+        if (prefs.getBoolean("inFront", true) || !prefs.getBoolean("notifyDone", true)) return
+        val one = body.split("```").first().trim().take(300).ifEmpty { "앱에서 확인해 줘" }
+        Reminders.notify(this, Reminders.CHANNEL_DONE, 1001, title, one)
+    }
+
+    /** 예약한 알림 목록 */
+    private fun reminderSheet() {
+        sheet("알림 예약") { box, d ->
+            val list = Reminders.all(this).filter { it.at > System.currentTimeMillis() }
+            box.addView(text("나오에게 \"10분 뒤에 알려줘\", \"내일 아침 8시에 깨워줘\"처럼 말하면 여기 생겨요. 누르면 지울 수 있어요.", 14f, SUB, line = 1.4f))
+            if (list.isEmpty()) box.addView(text("예약된 알림이 없어요.", 15f, SUB).apply { setPadding(0, dp(14), 0, dp(4)) })
+            list.forEach { r ->
+                val at = java.time.LocalDateTime.ofInstant(java.time.Instant.ofEpochMilli(r.at), java.time.ZoneId.systemDefault())
+                box.addView(sheetRow(r.msg, Reminders.pretty(at), R.drawable.ic_bell) {
+                    d.dismiss()
+                    confirmSheet("알림 지우기", "'${r.msg}' 알림을 지울까요?", "지우기") { Reminders.remove(this, r.id); toast("지웠어요"); reminderSheet() }
+                })
+            }
+        }
+    }
+
+    /** 설정 */
+    private fun settingsSheet() {
+        sheet("설정") { box, d ->
+            val ver = try { packageManager.getPackageInfo(packageName, 0).versionName } catch (_: Throwable) { "?" }
+            box.addView(sheetRow("두뇌", "Gemma 4 E4B · ${if (prefs.getBoolean("cpuOnly", false)) "CPU" else "GPU"}", R.drawable.ic_logo) { d.dismiss(); brainPicker() })
+            val awake = prefs.getBoolean("keepAwake", true)
+            box.addView(sheetRow("앱 나가도 깨어 있기", if (awake) "켜짐 · 알림이 떠 있는 동안 두뇌가 안 꺼져요" else "꺼짐 · 앱을 나가면 두뇌가 꺼질 수 있어요", R.drawable.ic_settings) {
+                prefs.edit().putBoolean("keepAwake", !awake).apply()
+                if (awake) try { startService(Intent(this, NaoService::class.java).setAction(NaoService.ACTION_QUIET)) } catch (_: Throwable) {}
+                else keepAwake()
+                d.dismiss(); settingsSheet()
+            })
+            val noti = prefs.getBoolean("notifyDone", true)
+            box.addView(sheetRow("끝나면 알림 받기", if (noti) "켜짐 · 앱 밖에 있을 때 나오가 끝내면 알려 줘요" else "꺼짐", R.drawable.ic_bell) {
+                prefs.edit().putBoolean("notifyDone", !noti).apply()
+                if (!noti) askNotiPermission()
+                d.dismiss(); settingsSheet()
+            })
+            box.addView(sheetRow("알림 예약", "${Reminders.all(this).count { it.at > System.currentTimeMillis() }}개", R.drawable.ic_bell) { d.dismiss(); reminderSheet() })
+            box.addView(sheetRow("브라우저 로그인 정보 지우기", "나오 브라우저에서 로그인한 사이트가 모두 로그아웃돼요", R.drawable.ic_globe, danger = true) {
+                d.dismiss()
+                confirmSheet("로그인 정보 지우기", "나오 브라우저의 쿠키와 사이트 저장 정보를 모두 지울까요?", "지우기") {
+                    android.webkit.CookieManager.getInstance().removeAllCookies(null)
+                    android.webkit.CookieManager.getInstance().flush()
+                    android.webkit.WebStorage.getInstance().deleteAllData()
+                    webView?.clearCache(true)
+                    toast("지웠어요")
+                }
+            })
+            box.addView(text("나오 $ver · 인터넷 없이 폰 안에서 생각해요", 12f, SUB).apply { setPadding(dp(4), dp(14), 0, 0) })
+        }
     }
 
     // ═════════════════════════ 사진 ═════════════════════════
@@ -2389,6 +2572,14 @@ if(btn){btn.click();return 'click';}return 'none';})()""", null)
     @Deprecated("Activity 기본 방식 사용")
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
         super.onActivityResult(requestCode, resultCode, data)
+        if (requestCode == REQ_VOICE) {
+            val said = data?.getStringArrayListExtra(android.speech.RecognizerIntent.EXTRA_RESULTS)?.firstOrNull()
+            if (resultCode == RESULT_OK && !said.isNullOrBlank()) {
+                input.setText(said)
+                onSendOrStop()   // 말한 걸 바로 보낸다 (일하는 중이면 중간에 말 걸기)
+            }
+            return
+        }
         val uri = data?.data ?: return
         if (resultCode != RESULT_OK) return
         if (requestCode == REQ_PICK_IMAGE) { importImage(uri); return }
@@ -2634,7 +2825,9 @@ if(btn){btn.click();return 'click';}return 'none';})()""", null)
         foot.addView(footRow(R.drawable.ic_globe, "브라우저 (로그인해 두기)", null) { closePanel(); openBrowser() })
         foot.addView(footRow(R.drawable.ic_memory, "기억", store.memoryCount().toString()) { memoryManager() })
         foot.addView(footRow(R.drawable.ic_skill, "스킬", store.skills.size.toString()) { skillManager() })
+        foot.addView(footRow(R.drawable.ic_bell, "알림 예약", Reminders.all(this).count { it.at > System.currentTimeMillis() }.toString()) { closePanel(); reminderSheet() })
         foot.addView(footRow(R.drawable.ic_export, "모든 대화 파일로 저장", null) { saveFile("나오-전체대화.md", REQ_SAVE_ALL) })
+        foot.addView(footRow(R.drawable.ic_settings, "설정", null) { closePanel(); settingsSheet() })
         foot.addView(text("대화를 길게 누르면 이름 바꾸기, 내보내기, 지우기", 11f, SUB).apply { setPadding(dp(12), dp(6), dp(12), 0) })
         side.addView(foot)
     }

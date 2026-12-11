@@ -20,6 +20,12 @@ class NaoService : Service() {
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        if (intent?.action == ACTION_QUIET) {
+            // 설정에서 '깨어 있기'를 끔: 알림만 내리고 두뇌는 그대로 둔다
+            stopForeground(STOP_FOREGROUND_REMOVE)
+            stopSelf()
+            return START_NOT_STICKY
+        }
         if (intent?.action == ACTION_STOP) {
             NaoBrain.unload {}
             stopForeground(STOP_FOREGROUND_REMOVE)
@@ -57,5 +63,6 @@ class NaoService : Service() {
         const val CHANNEL = "nao_awake"
         const val ID = 7
         const val ACTION_STOP = "com.light.nao.STOP"
+        const val ACTION_QUIET = "com.light.nao.QUIET"
     }
 }
