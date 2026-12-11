@@ -208,13 +208,57 @@ class MainActivity : Activity() {
         pressable(onClick)
     }
 
-    /** 나오 로고: 파란 원 안에 흰 말풍선 */
-    private fun logo(size: Int): FrameLayout = FrameLayout(this).apply {
+    /** 나오 캐릭터 (0.4.2): 파란 얼굴에 흰 눈 두 개 + 오른쪽 위 반짝이(AI 표시).
+     *  alive면 가끔 눈을 깜빡인다. 눈 묶음은 tag "eyes" (생각 중에 두리번거리게) */
+    private fun logo(size: Int, alive: Boolean = false): FrameLayout = FrameLayout(this).apply {
         background = GradientDrawable(GradientDrawable.Orientation.TL_BR,
             intArrayOf(Color.parseColor("#4FB0FF"), BLUE)).apply { shape = GradientDrawable.OVAL }
-        val ic = ImageView(this@MainActivity).apply { setImageDrawable(getDrawable(R.drawable.ic_logo)) }
-        addView(ic, FrameLayout.LayoutParams((size * 0.62).toInt(), (size * 0.62).toInt(), Gravity.CENTER))
+        val ew = maxOf(2, (size * 0.12f).toInt()); val eh = maxOf(3, (size * 0.215f).toInt()); val gap = maxOf(2, (size * 0.11f).toInt())
+        val eyes = LinearLayout(this@MainActivity).apply { orientation = LinearLayout.HORIZONTAL; tag = "eyes" }
+        repeat(2) { i ->
+            eyes.addView(View(this@MainActivity).apply {
+                background = GradientDrawable().apply { setColor(Color.WHITE); cornerRadius = ew / 2f }
+            }, LinearLayout.LayoutParams(ew, eh).apply { if (i == 1) leftMargin = gap })
+        }
+        addView(eyes, FrameLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT, Gravity.CENTER).apply { topMargin = (size * 0.02f).toInt() })
+        if (size >= dp(24)) addView(ImageView(this@MainActivity).apply { setImageDrawable(getDrawable(R.drawable.nao_sparkle)) },
+            FrameLayout.LayoutParams((size * 0.2f).toInt(), (size * 0.2f).toInt(), Gravity.TOP or Gravity.START).apply {
+                leftMargin = (size * 0.64f).toInt(); topMargin = (size * 0.19f).toInt()
+            })
         layoutParams = LinearLayout.LayoutParams(size, size)
+        if (alive) {
+            val blink = object : Runnable {
+                override fun run() {
+                    if (!eyes.isAttachedToWindow) { eyes.postDelayed(this, 4000); return }
+                    eyes.pivotY = eh / 2f
+                    eyes.animate().scaleY(0.12f).setDuration(70).withEndAction { eyes.animate().scaleY(1f).setDuration(110).start() }.start()
+                    eyes.postDelayed(this, 2600L + (Math.random() * 3800).toLong())
+                }
+            }
+            eyes.postDelayed(blink, 1800)
+        }
+    }
+
+    private var headerEyes: View? = null
+    private var looking = false
+
+    /** 생각 중: 위 막대의 나오가 눈을 좌우로 굴린다 */
+    private fun lookAround(on: Boolean) {
+        val e = headerEyes ?: return
+        if (on == looking) return
+        looking = on
+        if (!on) { e.animate().translationX(0f).setDuration(200).start(); return }
+        val step = dp(3).toFloat()
+        val r = object : Runnable {
+            var dir = 1
+            override fun run() {
+                if (!looking) return
+                e.animate().translationX(step * dir).setDuration(420).start()
+                dir = -dir
+                e.postDelayed(this, 900)
+            }
+        }
+        e.post(r)
     }
 
     private fun toast(t: String) = Toast.makeText(this, t, Toast.LENGTH_SHORT).show()
@@ -328,7 +372,9 @@ class MainActivity : Activity() {
             pressable { roomMenu() }
         }
         center.addView(FrameLayout(this).apply {
-            addView(logo(dp(38)), FrameLayout.LayoutParams(dp(38), dp(38)))
+            val face = logo(dp(38), alive = true)
+            headerEyes = face.findViewWithTag("eyes")
+            addView(face, FrameLayout.LayoutParams(dp(38), dp(38)))
             // 온라인 점 (프로필 오른쪽 아래)
             statusDot = View(this@MainActivity).apply {
                 background = GradientDrawable().apply { shape = GradientDrawable.OVAL; setColor(ORANGE); setStroke(dp(2), BG) }
@@ -778,6 +824,7 @@ class MainActivity : Activity() {
             else -> label
         }
         status.setTextColor(if (busyNow) BLUE else SUB)
+        lookAround(busyNow)
     }
 
     // ═════════════════════════ 두뇌 고르기 (클로드의 모델 고르기 자리) ═════════════════════════
@@ -869,7 +916,7 @@ class MainActivity : Activity() {
             gravity = Gravity.CENTER_HORIZONTAL
             setPadding(0, dp(36), 0, dp(10))
         }
-        box.addView(logo(dp(72)))
+        box.addView(logo(dp(80), alive = true))
         box.addView(text("나오", 20f, TEXT, fBold), LinearLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT).apply { topMargin = dp(12) })
         box.addView(centered(text("폰 안에서만 돌아가는 나만의 AI\n인터넷 서버로 대화를 보내지 않아", 13f, SUB, line = 1.4f)),
             LinearLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT).apply { topMargin = dp(6) })
@@ -1032,9 +1079,15 @@ class MainActivity : Activity() {
         val content = wrap.findViewWithTag<LinearLayout>("content")
         content.removeAllViews()
         wrap.findViewWithTag<LinearLayout>("meta")?.removeAllViews()
+        // 표나 코드가 있으면 말풍선을 최대 폭으로 (MATCH 자식은 WRAP 말풍선 폭에 안 들어가서 좁게 잘렸음)
+        val wide = raw.contains("```") || raw.lines().count { it.trim().startsWith("|") } >= 2
+        (content.layoutParams as? LinearLayout.LayoutParams)?.let { lp ->
+            val w = if (wide) MATCH_PARENT else WRAP_CONTENT
+            if (lp.width != w) { lp.width = w; content.layoutParams = lp }
+        }
         if (waiting || raw.isEmpty()) {
             // 메신저의 '입력 중' 말풍선: 점 세 개
-            content.addView(thinking())
+            content.addView(thinking(), LinearLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT))
             return
         }
         val parts = raw.split("```")
@@ -1278,6 +1331,18 @@ class MainActivity : Activity() {
     private val agentInbox = mutableListOf<String>()
     /** 바로 전에 두뇌로 간 짧은 말 (이어 말하기용) */
     private var lastPlain: String? = null
+
+    /** 앱이 두뇌 없이 바로 답한 대화. 두뇌의 대화에는 안 들어가 있어서, 다음에 두뇌에게 물을 때 앞에 붙여 준다
+     *  (0.4.1에서 '우유 다 했어 → 남은 할 일 1개' 다음 '뭔데'를 두뇌가 못 알아들은 문제) */
+    private val localLog = mutableListOf<String>()
+    private var lastLocalKind: String? = null
+    private var lastLocalTime = 0L
+
+    private fun noteLocal(user: String, reply: String, kind: String? = null) {
+        localLog.add("사용자: $user\n나오: ${reply.replace(Regex("\\*\\*"), "").take(500)}")
+        while (localLog.size > 6) localLog.removeAt(0)
+        lastLocalKind = kind; lastLocalTime = System.currentTimeMillis()
+    }
     private var agentBox: LinearLayout? = null
 
     private fun onSendOrStop() {
@@ -1371,8 +1436,11 @@ class MainActivity : Activity() {
 
         // 할 일·메모, 날짜, 계산, 단위 (0.4.0: 앱이 정확하게 바로 처리)
         if (plain) {
-            Todo.handle(this, t)?.let {
+            val todoFollow = lastLocalKind == "todo" && System.currentTimeMillis() - lastLocalTime < 10 * 60_000 &&
+                t.length <= 16 && Router.has("^(뭔데|뭐야|뭐|뭐지|그게 뭔데|뭐 ?남았|뭐가 ?남았|남은 ?거|뭐 ?있|보여|할 ?일|아니 ?할 ?일)", t.trim())
+            (Todo.handle(this, t) ?: if (todoFollow) Todo.handle(this, "할 일 보여줘") else null)?.let {
                 val b = localReply(room, t, it, listOf("질문 받음", "할 일·메모로 판단 → 앱이 바로 처리")); refreshPanel()
+                lastLocalKind = "todo"; lastLocalTime = System.currentTimeMillis()
                 if (it.startsWith("할 일에") || it.startsWith("할 일 ")) quickReplies(b, listOf("할 일 보여줘"))
                 return
             }
@@ -1456,6 +1524,7 @@ class MainActivity : Activity() {
         if (steps.isNotEmpty()) Proc(box).apply { steps.forEach { add(it) }; finish() }
         renderAnswer(box, reply, done = true)
         store.addMessage(room, Store.Msg(false, reply, steps = (box.tag as? Proc)?.steps?.toList() ?: emptyList()))
+        noteLocal(userText, reply)
         updateStatus()
         refreshButtons()
         speakIfVoice(reply)
@@ -1490,7 +1559,10 @@ class MainActivity : Activity() {
         // 사진을 못 보는 상태면 글만 보낸다
         val img = if (image != null && NaoBrain.vision) image else null
         if (image != null) proc.add(if (img != null) "사진 보는 중" else "사진 기능이 꺼져 있어 글만 보냄")
-        val text = Router.nowLine() + "\n" + (if (image != null && img == null) "$t\n\n(사용자가 사진을 보냈지만 지금은 사진을 볼 수 없어. 그렇다고 솔직하게 말해.)" else t)
+        lastLocalKind = null
+        val recent = if (localLog.isNotEmpty()) "[바로 앞에 앱이 나오 대신 처리한 대화 — 네가 한 말로 알고 이어서 대화해]\n" + localLog.joinToString("\n") + "\n\n[지금 사용자 말]\n" else ""
+        localLog.clear()
+        val text = Router.nowLine() + "\n" + recent + (if (image != null && img == null) "$t\n\n(사용자가 사진을 보냈지만 지금은 사진을 볼 수 없어. 그렇다고 솔직하게 말해.)" else t)
         // 출처 번호([1])나 출처 줄은 답에서 지운다 (출처는 '과정 보기'에만 남김)
         fun noCites(s: String): String {
             if (sources.isEmpty()) return s
@@ -2502,6 +2574,7 @@ if(btn){btn.click();return 'click';}return 'none';})()""", null)
     }
 
     private fun endAnswer(box: LinearLayout, reply: String) {
+        store.current.messages.lastOrNull { it.fromUser }?.let { noteLocal(it.text, reply) }
         val proc = procOf(box)
         proc.add("끝"); proc.finish()
         renderAnswer(box, reply, done = true)
@@ -2611,8 +2684,8 @@ if(btn){btn.click();return 'click';}return 'none';})()""", null)
         val top = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.BOTTOM }
         top.addView(text(Weather.tempShort(r.temp), 46f, Color.WHITE, fBold))
         val side = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(12), 0, 0, dp(8)) }
-        side.addView(text(Weather.sky(r.code), 16f, Color.WHITE, fSemi))
-        r.days.firstOrNull()?.let { side.addView(text("최저 ${Weather.tempShort(it.min)} · 최고 ${Weather.tempShort(it.max)}", 13f, Color.WHITE)) }
+        side.addView(text(Weather.sky(r.code), 16f, Color.WHITE, fSemi), LinearLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT))
+        r.days.firstOrNull()?.let { side.addView(text("최저 ${Weather.tempShort(it.min)} · 최고 ${Weather.tempShort(it.max)}", 13f, Color.WHITE), LinearLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT)) }
         top.addView(side)
         card.addView(top, LinearLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT).apply { topMargin = dp(2) })
         val facts = listOfNotNull("체감 ${Weather.tempShort(r.feels)}", "습도 ${r.humidity}%", "바람 ${"%.1f".format(r.wind)}m/s",
@@ -2622,7 +2695,7 @@ if(btn){btn.click();return 'click';}return 'none';})()""", null)
         val hours = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
         r.hours.filterIndexed { i, _ -> i % 3 == 0 }.take(8).forEach { h ->
             val c = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; gravity = Gravity.CENTER_HORIZONTAL; setPadding(dp(8), 0, dp(8), 0) }
-            c.addView(text(Weather.hourShort(h), 12f, Color.WHITE))
+            c.addView(text(Weather.hourShort(h), 12f, Color.WHITE), LinearLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT))
             c.addView(text(Weather.tempShort(h.temp), 15f, Color.WHITE, fSemi), LinearLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT).apply { topMargin = dp(3) })
             c.addView(text(if (h.rain > 0) "${h.rain}%" else " ", 11f, Color.parseColor("#D6ECFF")), LinearLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT).apply { topMargin = dp(2) })
             hours.addView(c)
@@ -2820,6 +2893,7 @@ if(btn){btn.click();return 'click';}return 'none';})()""", null)
         proc.add("스스로 판단: 폰 조작 (${act.label})")
         fun go() {
             val reply = try { act.run(this) } catch (e: Throwable) { "하다가 문제가 생겼어: ${e.message}" }
+            noteLocal(t, reply, "act")
             proc.add("끝")
             proc.finish()
             renderAnswer(box, reply, done = true)
@@ -2923,17 +2997,21 @@ if(btn){btn.click();return 'click';}return 'none';})()""", null)
                 val cell = text("", 14f, TEXT, if (r == 0) fSemi else fRegular, 1.35f).apply {
                     this.text = md(row.getOrElse(c) { "" })
                     setPadding(dp(10), dp(8), dp(10), dp(8))
-                    maxWidth = dp(220)
+                    maxWidth = dp(200)
                     background = GradientDrawable().apply {
                         setColor(if (r == 0) SURFACE else CARD)
                         setStroke(1, LINE)
                     }
                 }
-                tr.addView(cell)
+                tr.addView(cell, android.widget.TableRow.LayoutParams(WRAP_CONTENT, MATCH_PARENT))
             }
             tl.addView(tr)
         }
-        return HorizontalScrollView(this).apply { isHorizontalScrollBarEnabled = false; addView(tl) }
+        return HorizontalScrollView(this).apply {
+            isHorizontalScrollBarEnabled = false
+            addView(tl, FrameLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT))
+            post { scrollTo(0, 0) }
+        }
     }
 
     // ═════════════════════════ 코드 실행 (파이썬은 Pyodide, 자바스크립트는 그대로) ═════════════════════════
@@ -4012,8 +4090,12 @@ function runJs(id, code){ var out=[]; var log=console.log; console.log=function(
 class MaxLinear(ctx: Context, private val maxW: Int) : LinearLayout(ctx) {
     override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
         val w = View.MeasureSpec.getSize(widthMeasureSpec)
-        val spec = if (maxW in 1 until w || View.MeasureSpec.getMode(widthMeasureSpec) == View.MeasureSpec.UNSPECIFIED)
-            View.MeasureSpec.makeMeasureSpec(if (w == 0) maxW else minOf(w, maxW), View.MeasureSpec.AT_MOST) else widthMeasureSpec
+        // 폭을 꽉 채우라는 말(EXACTLY)이면 최대 폭까지 '정확히', 아니면 최대 폭 '이하로'
+        val spec = when (View.MeasureSpec.getMode(widthMeasureSpec)) {
+            View.MeasureSpec.EXACTLY -> View.MeasureSpec.makeMeasureSpec(minOf(w, maxW), View.MeasureSpec.EXACTLY)
+            View.MeasureSpec.AT_MOST -> View.MeasureSpec.makeMeasureSpec(minOf(w, maxW), View.MeasureSpec.AT_MOST)
+            else -> View.MeasureSpec.makeMeasureSpec(maxW, View.MeasureSpec.AT_MOST)
+        }
         super.onMeasure(spec, heightMeasureSpec)
     }
 }
