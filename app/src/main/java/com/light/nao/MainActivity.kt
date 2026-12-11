@@ -1609,6 +1609,16 @@ class MainActivity : Activity() {
                 }
                 localReply(room, t, reply, listOf("질문 받음", "수업 알림 → 시간표로 매주 알림 예약")); refreshPanel(); return
             }
+            // 카드 결제 알림 → 가계부 자동 켜고 끄기
+            if (Router.has("카드|결제|은행|페이", t) && Router.has("알림", t) && Router.has("가계부", t) && Router.has("켜|꺼|끄|자동|해\\s*줘|그만|해제", t)) {
+                val on = !Router.has("꺼|끄|그만|해제|하지\\s*마", t)
+                Life.setAutoLedger(this, on)
+                val reply = if (!on) "카드 결제 알림으로 가계부 자동 적기를 껐어."
+                    else "켰어! 카드·은행 앱에서 결제 알림이 오면 금액과 가게 이름을 가계부에 자동으로 적을게 (폰 안에만 저장)." +
+                        (if (!NotiListener.enabled(this)) "\n그러려면 '알림 접근'이 켜져 있어야 해. 설정 → 권한에서 알림 접근을 켜 줘." else "") +
+                        "\n잘못 적힌 건 '가계부 보여줘'에서 번호로 지우면 돼."
+                localReply(room, t, reply, listOf("질문 받음", "카드 알림 가계부 " + if (on) "켬" else "끔")); return
+            }
             // 가계부·근무 기록·시간표 (0.4.7): 앱이 폰 안에 바로 적고 계산한다
             (Life.workHandle(this, t) ?: Life.ledgerHandle(this, t) ?: Life.timetableHandle(this, t) ?: Life.ddayHandle(this, t)
                 ?: Life.habitHandle(this, t) ?: Life.studyHandle(this, t))?.let { r ->
@@ -1679,6 +1689,15 @@ class MainActivity : Activity() {
             val open = Todo.open(this)
             toBrain = "[사용자의 할 일 목록 (앱에 저장된 진짜 목록)]\n" + (if (open.isEmpty()) "(남은 할 일 없음)" else open.joinToString("\n") { "- " + it.text }) + "\n\n[사용자 말]\n" + toBrain
             proc.add("할 일 목록 ${open.size}개를 같이 줌")
+        }
+        // 영어 글 쉽게 (0.4.7): 영어가 많거나 '해석해줘'면 한국어로 옮기고 어려운 단어 뜻도
+        run {
+            val latin = t.count { it in 'a'..'z' || it in 'A'..'Z' }
+            val codey = t.count { it in "{};=<>" } > 4 || Router.has("코드|code|```|def |fun |class |import |function", t)
+            if (!codey && ((latin >= 25 && latin > t.length * 0.5) || (Router.has("해석|번역|무슨\\s*뜻|뭐라는|뭐라고\\s*(써|적|하|되)", t) && (latin >= 8 || image != null)))) {
+                toBrain = "[요청: 영어를 한국어로 자연스럽게 옮겨 줘. 그다음 어려운 영어 단어 3~5개를 '- 단어: 뜻' 목록으로 짧게 알려 줘. 설명은 전부 한국어로.]\n" + toBrain
+                proc.add("영어 글 → 한국어로 풀어 주기")
+            }
         }
         // 클립보드 (복사한 글 요약·번역)
         if (plain && Router.has("클립보드|복사한\\s*(거|것|글|내용)|복사해\\s*둔", t)) {

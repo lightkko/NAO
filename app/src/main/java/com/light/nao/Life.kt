@@ -58,7 +58,7 @@ object Life {
 
     private val CATS = linkedMapOf(
         "카페" to "커피|카페|스타벅스|스벅|이디야|메가\\s*커피|빽다방|투썸|컴포즈|라떼|아메리카노|음료|버블티|공차|스무디",
-        "식비" to "밥|점심|저녁|아침|식당|배달|치킨|피자|햄버거|버거|라면|김밥|국밥|떡볶이|분식|고기|삼겹|족발|보쌈|마라|초밥|회|편의점|간식|과자|아이스크림|빵|도시락|식비|외식|야식|술|맥주|소주|짜장|짬뽕|돈가스|돈까스|쌀국수|샌드위치|햄|우동|찌개|탕|덮밥|브런치|맘스터치|맥도날드|롯데리아|버거킹|배민|요기요|쿠팡이츠",
+        "식비" to "밥|점심|저녁|아침|식당|배달|치킨|피자|햄버거|버거|라면|김밥|국밥|떡볶이|분식|고기|삼겹|족발|보쌈|마라|초밥|회|편의점|간식|과자|아이스크림|빵|도시락|식비|외식|야식|술|맥주|소주|짜장|짬뽕|돈가스|돈까스|쌀국수|샌드위치|햄|우동|찌개|탕|덮밥|브런치|맘스터치|맥도날드|롯데리아|버거킹|배민|요기요|쿠팡이츠|gs25|(?<![a-z])cu(?![a-z])|세븐일레븐|이마트24|미니스톱",
         "교통" to "택시|버스|지하철|교통|기름|주유|ktx|기차|srt|고속버스|톨게이트|주차|카카오\\s*t|따릉이|킥보드|비행기|항공",
         "쇼핑" to "옷|신발|쿠팡|다이소|올리브영|쇼핑|무신사|화장품|가방|11번가|지마켓|알리|테무|네이버\\s*페이|이마트|홈플러스|코스트코",
         "생활" to "월세|관리비|통신비|휴대폰\\s*요금|폰\\s*요금|핸드폰\\s*요금|전기|가스|수도|인터넷|생필품|세탁|미용실|이발|머리|보험",
@@ -123,6 +123,17 @@ object Life {
                 return "방금 적은 '${last.getString("memo")} ${w(last.getLong("amt"))}'을 지웠어."
             }
         }
+        // 지난달과 비교
+        if ((isLedger || has("썼|지출|돈", t)) && has("지난\\s*달|저번\\s*달", t) && has("비교|보다|대비|차이|더\\s*썼|덜\\s*썼|많이|적게", t)) {
+            val d = today.dayOfMonth
+            fun spent(a: LocalDate, b: LocalDate) = ledger(ctx).filter { !it.optBoolean("inc") }.filter { val x = ldt(it.getLong("at")).toLocalDate(); !x.isBefore(a) && !x.isAfter(b) }.sumOf { it.getLong("amt") }
+            val thisM = spent(today.withDayOfMonth(1), today)
+            val lm = today.minusMonths(1)
+            val lastM = spent(lm.withDayOfMonth(1), lm.withDayOfMonth(minOf(d, lm.lengthOfMonth())))
+            val diff = thisM - lastM
+            return "이번 달 1~${d}일 지출 **${w(thisM)}**, 지난달 같은 기간(1~${minOf(d, lm.lengthOfMonth())}일) ${w(lastM)}.\n" +
+                (if (diff > 0) "지난달보다 **${w(diff)} 더** 썼어." else if (diff < 0) "지난달보다 **${w(-diff)} 덜** 썼어. 잘하고 있어!" else "지난달이랑 똑같아.")
+        }
         // 보기·합계
         val ask = has("얼마|몇|보여|알려|정리|합계|총|내역|목록|확인|어때|표로|엑셀|분석", t) && !has(SPEND + "|" + EARN, t.replace(Regex("얼마\\s*(썼|냈|벌었|받았)"), ""))
         val spendQ = has("얼마\\s*(썼|씀|나갔|냈)|지출|가계부|소비|돈\\s*(얼마|어디)", t)
@@ -161,6 +172,36 @@ object Life {
         val dayTotal = all.filter { !it.optBoolean("inc") && ldt(it.getLong("at")).toLocalDate() == d }.sumOf { it.getLong("amt") }
         return "가계부에 **$memo ${w(v)}**($cat) 적었어. ${if (d == today) "오늘" else md(d)} 지출 합계는 ${w(dayTotal)}이야." + budgetLine(ctx, today) +
             "\n(잘못 적었으면 '방금 거 지워')"
+    }
+
+    // ───── 카드·은행 결제 알림 → 가계부 자동 (켜 둔 사람만) ─────
+
+    fun autoLedgerOn(ctx: Context) = prefs(ctx).getString("autoLedger", "") == "1"
+    fun setAutoLedger(ctx: Context, on: Boolean) = prefs(ctx).edit().putString("autoLedger", if (on) "1" else "").apply()
+
+    fun guessMerchant(text: String): String {
+        Regex("([가-힣A-Za-z0-9&·]{2,15}(?:\\s[가-힣A-Za-z0-9&·]{1,10})?)에서\\s*(?:[\\d,]+\\s*원|결제|사용|승인)").find(text)?.let { return it.groupValues[1] }
+        val s = text.replace(Regex("\\[[^\\]]*]|\\([^)]*\\)|누적.*$|잔액.*$|[\\d,]+\\s*원|\\d{1,2}/\\d{1,2}|\\d{1,2}:\\d{2}|[가-힣]\\*[가-힣]|\\*+|승인|결제|사용|일시불|할부|체크|신용|카드|님|금액|가맹점|안내|알림|Web발신"), " ")
+        val parts = s.split(Regex("[\\s,|/:]+")).map { it.trim() }.filter { it.length in 2..15 && !it.all { c -> c.isDigit() } }
+        val last = parts.lastOrNull() ?: return ""
+        return if (last.endsWith("점") && parts.size >= 2 && !parts[parts.size - 2].endsWith("점")) parts[parts.size - 2] + " " + last else last
+    }
+
+    /** 결제 알림이면 가계부에 적고 true */
+    fun autoLedgerFromNoti(ctx: Context, app: String, title: String, body: String, time: Long): Boolean {
+        if (!autoLedgerOn(ctx)) return false
+        val text = "$title $body"
+        if (!has("카드|페이|pay|은행|뱅크|bank|토스|체크|국민|신한|우리|하나|농협|기업|현대|삼성|롯데|bc|비씨", "$app $title")) return false
+        if (!has("승인|결제|사용|출금", text) || has("취소|거절|실패|입금|충전\\s*완료|잔액\\s*부족|광고|이벤트|혜택|쿠폰|예정|청구", text)) return false
+        val m = Regex("([\\d,]{3,})\\s*원").find(text) ?: return false
+        val v = m.groupValues[1].replace(",", "").toLongOrNull() ?: return false
+        if (v < 100 || v > 10_000_000) return false
+        val all = ledger(ctx)
+        if (all.any { it.getLong("amt") == v && Math.abs(it.getLong("at") - time) < 5 * 60_000 }) return false
+        val shop = guessMerchant(text).ifEmpty { app }
+        all.add(item(nextId(), time, v, category(shop), shop, false).put("auto", true))
+        save(ctx, "ledger", all)
+        return true
     }
 
     private fun clean(s: String, verbs: String) = s.replace(Regex("가계부\\s*(에|에다|에다가)?|$verbs|했어|해\\s*줘|적어\\s*줘|적어|기록해?\\s*줘?|넣어\\s*줘?|오늘|어제|그제|그저께|\\d{1,2}\\s*월\\s*\\d{1,2}\\s*일|에서|으로|로|을|를|에|[:：,]"), " ")
@@ -205,7 +246,7 @@ object Life {
             sb.append("\n\n| 번호 | 날짜 | 내용 | 분류 | 금액 |\n| --- | --- | --- | --- | --- |\n")
             sb.append(items.joinToString("\n") { x ->
                 val no = month.indexOfFirst { it.getLong("id") == x.getLong("id") }.let { if (it >= 0) "${it + 1}" else "-" }
-                "| $no | ${md(ldt(x.getLong("at")).toLocalDate())} | ${x.getString("memo")} | ${x.getString("cat")} | ${if (x.optBoolean("inc")) "+" else ""}${w(x.getLong("amt"))} |"
+                "| $no | ${md(ldt(x.getLong("at")).toLocalDate())} | ${x.getString("memo")}${if (x.optBoolean("auto")) " (카드 알림)" else ""} | ${x.getString("cat")} | ${if (x.optBoolean("inc")) "+" else ""}${w(x.getLong("amt"))} |"
             })
             sb.append("\n\n지우려면 '가계부 3번 지워'처럼 말해 줘.")
         }
@@ -256,6 +297,12 @@ object Life {
         val list = shifts(ctx)
         val open = list.firstOrNull { it.optLong("end") == 0L }
         val question = has("몇|얼마|언제|\\?|하기\\s*싫|길|날씨|옷|준비|늦|지각|버스|지하철|막차", t)
+        // 출근 중에 '지금까지 얼마 벌었어'
+        if (open != null && has("지금까지|현재까지|몇\\s*시간\\s*째|얼마\\s*벌|일한\\s*지", t) && has("얼마|몇|벌", t)) {
+            val min = ((System.currentTimeMillis() - open.getLong("start")) / 60_000).coerceAtLeast(0)
+            val wg = wage(ctx)
+            return "${Kit.clock(ldt(open.getLong("start")).toLocalTime())}부터 지금까지 **${hm(min)}** 일했어." + (if (wg > 0) " 약 **${w(Math.round(wg * min / 60.0))}**이야." else "")
+        }
         // 출근
         if (has("^(지금\\s*|방금\\s*|나\\s*)?((오전|오후|아침|낮)?\\s*\\d{1,2}\\s*(시|:)\\s*(\\d{1,2}\\s*분|반|\\d{2})?\\s*(에)?\\s*)?출근(했어|했다|함|완료|!|\\s*찍어\\s*줘?|\\s*기록(해\\s*줘)?|\\s*할게|\\s*해요|했어요)?$", t) && !question) {
             if (open != null) return "이미 출근 중이야 (${md(ldt(open.getLong("start")).toLocalDate())} ${Kit.clock(ldt(open.getLong("start")).toLocalTime())}부터). 끝나면 '퇴근'이라고 말해 줘."

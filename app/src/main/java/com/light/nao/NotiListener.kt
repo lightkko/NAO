@@ -45,6 +45,8 @@ class NotiListener : NotificationListenerService() {
             if (title.isEmpty() && body.isEmpty()) return
             val app = try { packageManager.getApplicationLabel(packageManager.getApplicationInfo(sbn.packageName, 0)).toString() } catch (_: Throwable) { sbn.packageName }
             add(this, app, title, body.take(400), sbn.postTime)
+            // 0.4.7: 카드·은행 결제 알림 → 가계부 자동 (설정에서 켠 사람만)
+            try { Life.autoLedgerFromNoti(this, app, title, body, sbn.postTime) } catch (_: Throwable) {}
         } catch (_: Throwable) {}
     }
 
